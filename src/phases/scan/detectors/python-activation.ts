@@ -32,15 +32,9 @@ export interface PythonMiddlewareActivation {
   perplexityClientCalls: Set<string>;
 }
 
-// The middleware import lines revvy writes end in a `# ...` comment, which the
-// shared import extractor's line patterns do not accept.
-function withoutComments(content: string): string {
-  return content.replace(/#.*$/gm, "");
-}
-
 /** Modules a Python file imports with a real (uncommented) import statement. */
 export function importedPythonModules(content: string): Set<string> {
-  return extractPythonImports(withoutComments(content));
+  return extractPythonImports(content);
 }
 
 /** Whether `modules` imports `module` itself or one of its submodules. */

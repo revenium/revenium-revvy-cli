@@ -322,11 +322,11 @@ The SDK fields are `agenticJobId` (required — 1 to 255 chars, starting with a 
 
 | Field | Type | Purpose |
 |---|---|---|
-| `agenticJobType` | string (normalized to lowercase server-side) | The **workflow category**, free-form — not a fixed enum. Use lowercase, hyphen-separated, specific and action-oriented names: `loan-application-review`, `customer-support-chat`, `code-review-security`, `lead-qualification`. Surfaced as `type` on the Job entity and it is the grouping behind the dashboard's Job Types by Value Ratio table, so generic values (`ai`, `agent`, `workflow`, `review`) collapse everything into one bucket and make that analysis useless. Be consistent across the codebase. |
+| `agenticJobType` | string (normalized to lowercase server-side) | The **workflow category**, free-form — not a fixed enum. Use lowercase, hyphen-separated, specific and action-oriented names: `loan-application-review`, `customer-support-chat`, `code-review-security`, `lead-qualification`. Surfaced as `type` on the Job entity and it is the grouping behind the **Job types** table on the dashboard's ROI page, so generic values (`ai`, `agent`, `workflow`, `review`) collapse everything into one bucket and make that analysis useless. Be consistent across the codebase. |
 | `agenticJobVersion` | string | Version of the **Job definition** — the workflow's contract or prompt chain (e.g. `"2026-10"`, `"v2-beta"`). Lets you A/B compare cost-per-outcome across versions of the workflow. It is **not** the version of the agent code that made a call; that is the per-call `agentVersion` (see "Revenium Data Model"). |
 | `environment` | string | Runtime environment (`"production"`, `"staging"`, `"sandbox"`). Settable per call on both SDKs; `REVENIUM_ENVIRONMENT` is the process-wide fallback. |
 
-These all surface in the Jobs view of the dashboard and in the `/profitstream/v2/api/jobs/{agenticJobId}` GET response, which also carries `entityVersion` — the token that makes an outcome correction conditional (see "Correcting an outcome").
+These all surface in the Jobs view of the dashboard and in the `/profitstream/v2/api/jobs/{agenticJobId}` GET response, which also carries `entityVersion` — the token that makes an outcome correction conditional (see "Correcting an outcome") — and `agent`: `{ id, displayName, telemetryKey }`, the agent whose telemetry created the Job. `telemetryKey` is the per-call `agent` value your code sent (trimmed); `displayName` starts as the same text and can be renamed. Send **one spelling of `agent`** on every call of a Job: the Job keeps the agent that created it. `agent` is `null` when that telemetry named no agent, when the Job was created through the API or the app, and when the agent was removed since.
 
 > **Note:** `agenticJobId` and `agenticJobName` require the latest version of the Revenium middleware. Set them now — they will activate automatically once you upgrade. If the Jobs view in the dashboard stays empty, upgrade the SDK and verify you're on the latest version:
 > - **Python:** `pip install --upgrade "revenium-python-sdk[openai,anthropic]"`
@@ -336,8 +336,8 @@ These all surface in the Jobs view of the dashboard and in the `/profitstream/v2
 >
 > | Workflow | agenticJobId | agenticJobName | Outcome reporting |
 > |---|---|---|---|
-> | Customer support handler | `support-ticket-${ticket.id}` | `Support: ${ticket.subject}` | `escalate_to_human()` at line 201 → `ESCALATED`. `resolve_ticket()` at line 215 → `DEFLECTED` (with monetary value = your average human-resolution cost). |
-> | Nightly PR review | `pr-${repo}-${pr.number}` | `PR review: ${pr.title}` | `post_review_comment()` at line 89 → `CONVERTED`. `skip_pr()` at line 102 → `UNSUCCESSFUL`. |
+> | Customer support handler | `support-ticket-${ticket.id}` | `Support: ${ticket.subject.slice(0, 200)}` | `escalate_to_human()` at line 201 → `ESCALATED`. `resolve_ticket()` at line 215 → `DEFLECTED` (with monetary value = your average human-resolution cost). |
+> | Nightly PR review | `pr-${repo}-${pr.number}` | `PR review: ${pr.title.slice(0, 200)}` | `post_review_comment()` at line 89 → `DEFLECTED` (with monetary value = the manual review it replaced). `skip_pr()` at line 102 → `UNSUCCESSFUL`. |
 > | RAG query | (skip — single user-facing query, no follow-on outcome to track) | | |
 >
 > The outcome-reporting API is documented at https://docs.revenium.io/instrument-your-agents/agent-outcomes.md — you'll add a 1-line call after each terminal action.
@@ -440,9 +440,9 @@ A Job can be a single trace (one user request → one outcome) or many traces (a
 
 | Workflow | `agenticJobId` | `agenticJobName` |
 |---|---|---|
-| Support ticket handling | `support-ticket-${ticketId}` | `Support: ${ticket.subject}` |
+| Support ticket handling | `support-ticket-${ticketId}` | `Support: ${ticket.subject.slice(0, 200)}` |
 | Loan application review | `loan-app-${applicationId}` | `Loan review: ${applicant.name}` |
-| PR code review | `pr-${repo}-${prNumber}` | `PR review: ${pr.title}` |
+| PR code review | `pr-${repo}-${prNumber}` | `PR review: ${pr.title.slice(0, 200)}` |
 | Customer onboarding | `user-${userId}-onboarding-${date}` | `Onboarding: ${user.name}` |
 | Order fraud check | `order-${orderId}-fraud-check` | `Fraud check: order ${orderId}` |
 
@@ -450,9 +450,9 @@ Random UUIDs or names like `job-1` aren't useful — they don't connect back to 
 
 **Outcome reporting** (a separate API call, after the Job completes): your code reports the outcome to Revenium's metering API with one of these types:
 
-- `CONVERTED` — achieved the business goal (sale, signup, resolution)
+- `CONVERTED` — produced revenue (a closed sale, a completed signup, a charged resolution)
 - `ESCALATED` — required human escalation
-- `DEFLECTED` — successfully handled without human intervention (cost savings)
+- `DEFLECTED` — did work that would otherwise have cost more (a support case nobody had to answer, a review nobody had to do by hand); the value is what the alternative would have cost
 - `UNSUCCESSFUL` — did not achieve the goal and wasn't escalated
 - `CUSTOM` — organization-defined
 
@@ -511,17 +511,21 @@ curl -X POST 'https://api.revenium.ai/meter/v2/ai/completions' \
 | `agentVersion` | string, max 64 | Release of the agent code that produced this completion (`"1.4.2"`, a git SHA). Shown on the job page and across a job type, so a regression after a deploy is visible per version. |
 | `subagentType` | string, max 128, `[A-Za-z0-9._:-]` | The sub-agent inside a multi-agent system that made the call (`planner`, `researcher`, `code-reviewer`). Open vocabulary — a well-formed value you invent is stored as sent. Skip it in a single-agent app. |
 
-Both reject a blank value or one outside the character set with a `400` rather than truncating it. SDK support differs — check "Per-SDK + per-provider extras" before promising either. The same contract also carries the coding-assistant client fields (`clientSurface`, `entrypoint`, `querySource`, `promptId`, …) and the failed-call fields (`errorCode`, `billingSkipped`, …); both are covered under "Revenium Data Model" below.
+Both reject a blank value or one outside the character set with a `400` rather than truncating it.
+
+**Most text fields have a length cap, and one value over it reaching the API loses the whole record**: the API answers `400`, it does not truncate. `agenticJobName` 512; `traceName`, `ticketId` and the `squad*` fields 256; `taskType`, `traceId`, `agent`, `productName`, `model`, `environment`, `transactionId` and `transactionName` 255; `traceType` and `agenticJobType` 128; `agentVersion` and `agenticJobVersion` 64. Metering is fire-and-forget, so the app sees no error: keep free text (a ticket subject, a page title) out of these fields, or cut it before you set it. The SDKs guard only some fields: Node (`>= 2.3.0`) cuts the skill fields and drops an over-long `squad*` or `agentVersion` value with a logged warning, and Go cuts `agentVersion` and `ticketId`. None of them guards the Job name.
+
+SDK support for these fields differs — check "Per-SDK + per-provider extras" before promising either. The same contract also carries the coding-assistant client fields (`clientSurface`, `entrypoint`, `querySource`, `promptId`, …) and the failed-call fields (`errorCode`, `billingSkipped`, …); both are covered under "Revenium Data Model" below.
 
 **How to report an outcome** (after the Job's terminal action):
 
-> **Important:** The outcome API requires a **write key** (`rev_sk_*`), not the metering key (`rev_mk_*`) used for sending transactions. Get it at https://app.revenium.ai/connections/sdk-setup (Permissions: **WRITE**). Where it goes depends on the SDK: the Python SDK reads `REVENIUM_WRITE_API_KEY` (it has no `REVENIUM_API_KEY`); the Node SDK's jobs client uses the **same** key as metering (`REVENIUM_METERING_API_KEY` — `REVENIUM_API_KEY` is only an alias of it), so the one Node process that reports outcomes runs on a `rev_sk_*` key, which also meters — keep every process that only meters on its `rev_mk_*` key; the Go SDK takes the key in `jobs.JobClientConfig{APIKey: ...}` and rejects a `rev_mk_*` key when the client is built (convention: `REVENIUM_WRITE_API_KEY`).
+> **Important:** The outcome API requires a **write key** (`rev_sk_*`), not the metering key (`rev_mk_*`) used for sending transactions. Get it at https://app.revenium.ai/connections/api-keys (Permissions: **WRITE**). Where it goes depends on the SDK: the Python SDK reads `REVENIUM_WRITE_API_KEY` (it has no `REVENIUM_API_KEY`); the Node SDK reads `REVENIUM_WRITE_API_KEY` too (`>= 2.3.0`, or `reveniumWriteApiKey` in config) and refuses a `rev_mk_*` key before sending anything, so metering stays on `REVENIUM_METERING_API_KEY` and only the process that reports outcomes also carries the write key — Node `2.2.0` and older ignore `REVENIUM_WRITE_API_KEY` and send the metering key, so upgrade before reporting outcomes; the Go SDK takes the key in `jobs.JobClientConfig{APIKey: ...}` and rejects a `rev_mk_*` key when the client is built (convention: `REVENIUM_WRITE_API_KEY`).
 >
 > Revenium has three key scopes and the prefix tells you which you were handed: `rev_mk_*` metering-only (ingestion), `rev_sk_*` write / full access (outcome reporting, provisioning), `rev_rk_*` read-only (dashboards and reports). A `rev_rk_*` key will read `/users/me` happily and then fail on the first write, so check the prefix rather than inferring the scope from a successful auth check. revvy verifies a `rev_mk_*` key by POSTing an empty body to the ingestion endpoint — a `400` proves the key authenticates without metering anything, while `401`/`403` means the key is bad. The same metering key on a platform path such as `/users/me` gets a `403` (the body may carry no message): a scope problem, not a bad key. Use the narrowest scope that does the job. **Who owns the key matters too:** a `rev_sk_*` or `rev_rk_*` key created by a user whose only role is Member or Department Admin is refused with `403` on outcomes, job types and provider credentials. It still reads `/users/me`, so the auth check passes and the first outcome fails. That user's metering keys keep working. Report outcomes with a write key created by an account, tenant or organization admin. Older accounts may also hold legacy `hak_*` keys: they still authenticate, but their scope lives server-side rather than in the prefix, so the prefix tells you nothing — prefer issuing a scoped key.
 
 Option A — **via the SDK** (preferred whenever the middleware is already installed):
 
-Both middlewares ship a first-class jobs API, so there is no reason to hand-roll the HTTP call. Python (`revenium-python-sdk >= 0.8.0` — `outcome_reason` needs `0.7.0`, `metrics` and `expected_entity_version` need `0.8.0`):
+All three SDKs ship a first-class jobs API, so there is no reason to hand-roll the HTTP call. Python (`revenium-python-sdk >= 0.8.0` — `outcome_reason` needs `0.7.0`, `metrics` and `expected_entity_version` need `0.8.0`):
 
 ```python
 from revenium_middleware import JobContext, get_outcome_history
@@ -541,30 +545,30 @@ history = get_outcome_history("loan-app-12345")   # ordered revisions, 1 = initi
 
 From `0.10.0`, `JobContext` raises `ValueError` for a job id that breaks the platform rule (1-255 chars, starts with a letter or digit, only letters, digits, `.`, `_` and `-`, and not the reserved `types` / `conversion-funnel`) — build ids like `order-42`, not `order:42`. The API answers `400` to the same ids, and the Go SDK checks them client-side too. An amendment through the same handle that reported the outcome is locked to the version it last saw automatically; a conflict raises `OutcomeAmendConflictError` carrying `current_entity_version`, and the SDK never retries an amendment for you.
 
-`JobContext` is worth using for one behaviour alone: **if an unhandled exception escapes the block and no outcome was reported yet, it auto-reports `execution_status="FAILED"`** (the exception class becomes `outcome_reason`; the message is included only with `REVENIUM_CAPTURE_ERROR_MESSAGES=true`, from `0.10.0`) and re-raises. That is the single most common reason a Job ends up with no outcome at all. Team resolution is `team_id=` > `REVENIUM_TEAM_ID` > derived from the API key. Catch `OutcomeReportingError` to cover the whole exception family.
+`JobContext` is worth using for one behaviour alone: **if an unhandled exception escapes the block and no outcome was reported yet, it auto-reports `execution_status="FAILED"`** (the exception class becomes `outcome_reason`; the message is included only with `REVENIUM_CAPTURE_ERROR_MESSAGES=true`, from `0.10.0`) and re-raises. That is the single most common reason a Job ends up with no outcome at all. Team resolution is `team_id=` > `REVENIUM_TEAM_ID` > looked up from the account. That lookup is deprecated on an account with more than one team (`0.17.0` warns, a later release will refuse): it takes the first team listed, which may not be the key's, so set `REVENIUM_TEAM_ID`. Catch `OutcomeReportingError` to cover the whole exception family.
 
-Node (`@revenium/middleware >= 1.2.0` — the version that added `amendJobOutcome` and `getJobOutcomeHistory`; from `1.2.0` a second `reportJobOutcome` for the same Job throws `OutcomeAlreadyReportedError` instead of returning silently, so catch it):
+Node (`@revenium/middleware >= 2.3.0`; a second `reportJobOutcome` for the same Job throws `OutcomeAlreadyReportedError`, so catch it):
 
 ```ts
-import { initializeConfig, JobContext, amendJobOutcome, getJobOutcomeHistory } from "@revenium/middleware";
+import { JobContext, amendJobOutcome, getJobOutcomeHistory } from "@revenium/middleware";
 
-// Configure the SDK before the first jobs call; without it the call throws
-// "Revenium API key is not configured" even when the variable is set.
-initializeConfig();
+// Reads REVENIUM_WRITE_API_KEY (rev_sk_*) and REVENIUM_TEAM_ID from the environment.
 
 const job = new JobContext({ jobId: "loan-app-12345", type: "loan-application-review" });
 await job.run(async () => { /* your AI calls inherit the job fields */ });
 await job.reportOutcome({ executionStatus: "SUCCESS", outcomeType: "CONVERTED", outcomeValue: 500 });
+// a failure carries its reason:
+// await job.reportOutcome({ executionStatus: "FAILED", outcomeReason: "upstream API returned 503" });
 
 await amendJobOutcome("loan-app-12345", { reason: "Expanded to annual plan", outcomeValue: 750 });
 const history = await getJobOutcomeHistory("loan-app-12345");
 ```
 
-The Node jobs client does **not** derive the team from the key: set `REVENIUM_TEAM_ID` to the hashed team id (from `/users/me`, see below) or pass `teamId` to `JobContext`, otherwise every jobs call answers `403`. It authenticates with `REVENIUM_METERING_API_KEY`, so the process that reports outcomes runs on a write key (see the key note above).
+The Node jobs client does **not** derive the team from the key: set `REVENIUM_TEAM_ID` to the hashed team id (from `/users/me`, see below) or pass `teamId`, otherwise every jobs call throws a `ConfigurationError` before anything is sent.
 
-> ⚠ Several fields the API accepts are **missing from the Node typed surface** as of `@revenium/middleware@2.1.0`: `outcomeType: "UNSUCCESSFUL"` is absent from the `OutcomeType` union, and `outcomeReason`, `metrics` and `expectedEntityVersion` are absent from `JobOutcome` / `JobOutcomeAmendment` altogether (and `reason` is still typed as required on the amendment). If you need any of them from Node today, use the direct API call below rather than fighting the types.
+> ⚠ On `@revenium/middleware` `2.2.0` and older, `outcomeType: "UNSUCCESSFUL"`, `outcomeReason`, `metrics` and `expectedEntityVersion` are missing from the types. `2.3.0` has all of them, and adds `appendJobOutcomeMetrics`, `listJobOutcomeMetrics` and `upsertJobTypeEconomics`. Upgrade rather than casting around the older types.
 
-Go (`github.com/revenium/revenium-go-sdk/core/jobs >= 1.1.9`): `jobs.NewJobClient(jobs.JobClientConfig{APIKey, TeamID, BaseURL})`, then `ReportJobOutcome`, `AmendJobOutcome`, `GetJobOutcomeHistory` and `AppendOutcomeMetrics`. Its types carry everything the API accepts — `OutcomeReason`, `Metrics`, `ExpectedEntityVersion` and the `UNSUCCESSFUL` outcome — and `jobs.SetJobContext` / `RunWithJobContext` stamp the job fields onto every metered call in scope.
+Go (`github.com/revenium/revenium-go-sdk/core/jobs >= 1.3.1`): `jobs.NewJobClient(jobs.JobClientConfig{APIKey, TeamID, BaseURL})`, then `ReportJobOutcome`, `AmendJobOutcome`, `GetJobOutcomeHistory`, `AppendOutcomeMetrics` and `ListOutcomeMetrics`. Its types carry everything the API accepts — `OutcomeReason`, `Metrics`, `ExpectedEntityVersion` and the `UNSUCCESSFUL` outcome — and `jobs.SetJobContext` / `RunWithJobContext` stamp the job fields onto every metered call in scope.
 
 Option B — **via the API directly** (no SDK installed, or a language with no middleware; requires the write key):
 
@@ -593,7 +597,7 @@ Body:
 **Important field notes:**
 - `executionStatus` is **required**. Calls without it return `400 "Invalid JSON format"`.
 - The monetary value field is `outcomeValue` — **not** `monetaryValue`.
-- `outcomeReason` explains **why the job itself** failed or was cancelled ("customer abandoned checkout", "upstream API returned 503"). Plain text, max 2048 chars. **Always send it with `FAILED` or `CANCELLED`** — it is the field the Jobs UI reads: the All Jobs table flags the status with an alert icon that reveals the reason on hover (plus an opt-in **Reason** column), and the job page shows it in full. A failure reported without it renders as a bare red badge nobody can act on. Do not encode the reason inside `metadata` instead — Revenium does not guess at keys in free-form JSON, so a reason buried there can never be displayed, filtered or compared. It is also distinct from the `reason` on an amendment, which explains why the *record* is being changed.
+- `outcomeReason` explains **why the job itself** failed or was cancelled ("customer abandoned checkout", "upstream API returned 503"). Plain text, max 2048 chars. **Always send it with `FAILED` or `CANCELLED`** — it is the field the Jobs UI reads: in the All Jobs table, hovering the status shows the reason (plus an opt-in **Reason** column), and the job page shows it in full. A failure reported without it is a bare status label nobody can act on. Do not encode the reason inside `metadata` instead — Revenium does not guess at keys in free-form JSON, so a reason buried there can never be displayed, filtered or compared. It is also distinct from the `reason` on an amendment, which explains why the *record* is being changed.
 - `metadata` is a JSON-encoded **string**, not a nested object — send `"{\"tier\":\"gold\"}"`, not `{"tier":"gold"}`. A string that is not valid JSON is a `400`.
 - `outcomeValue` without an `outcomeType` is a `400`.
 - `teamId` in the query string must be the **hashed** team identifier (not the raw integer). Get it from `GET https://api.revenium.ai/profitstream/v2/api/users/me` (using your write key) — the response carries `teams[]` (each with a hashed `id`), `defaultTeamId`, and `tenant.id`. Use the team matching `defaultTeamId`; `teams` has no documented ordering, so `teams[0]` is only a fallback. The same hashed form appears in your dashboard URLs.
@@ -631,7 +635,7 @@ Body:
 
 - `reason` is the audit-trail entry for the revision itself ("why is this record changing?"), not the job's failure reason. A dashboard (session) caller must send it. An API-key caller — the `rev_sk_*` key this guide uses — may omit it and receives an automated correction reason derived from the source instead. Send a real one anyway: "automated correction via api" tells the next reader nothing.
 - `422` means **no outcome has been reported yet** — POST first, then PATCH.
-- Make the correction conditional: read `entityVersion` off `GET .../jobs/{agenticJobId}` (or off the response of the POST/PATCH you just made) and send it as `expectedEntityVersion`. A `409` then means someone else amended the outcome after you read it: refetch, re-check what you are about to overwrite (`GET .../outcome/history`), and only then re-apply with the new version. Omitting `expectedEntityVersion` stays valid — the amendment is then last-write-wins — so existing integrations are not broken, just unprotected.
+- Make the correction conditional: read `entityVersion` off `GET .../jobs/{agenticJobId}` (or off the response of the outcome POST/PATCH, which answer with the same Job resource, `agent` included and nullable) and send it as `expectedEntityVersion`. A `409` then means someone else amended the outcome after you read it: refetch, re-check what you are about to overwrite (`GET .../outcome/history`), and only then re-apply with the new version. Omitting `expectedEntityVersion` stays valid — the amendment is then last-write-wins — so existing integrations are not broken, just unprotected.
 
 **Reading the amendment trail:**
 
@@ -667,7 +671,7 @@ Body:
   }
 ```
 
-A declaration **without `unitMetricKey` and `unitLabel` is a `400`**, as is a `unitMetricKey` that is not one of the declared `COUNT` metrics — so always declare at least one `COUNT` metric that counts the unit of work, even if the only outcome you care about is a rate. Metric fields: `type` `COUNT` | `DURATION` | `PERCENT` | `MONEY` | `SCORE`; `direction` `HIGHER_IS_BETTER` | `LOWER_IS_BETTER`; `aggregation` `SUM` | `AVG` | `LAST`; `resolution` `PER_JOB` for outcome metrics, or `PERIOD` for facts posted to `.../jobs/types/{agenticJobType}/facts` (each fact carries `periodStart`, `periodEnd`, a declared `dimensionKey` / `dimensionValue`, `key` and `value`). The PUT replaces the whole declaration. Money is USD only, and a `PERCENT` value is a fraction from 0 to 1. A Job with no `agenticJobType`, an undeclared key, or a `PERIOD`-resolution key sent on an outcome returns `400`. `reported_value` is reserved (it mirrors `outcomeValue`), and `quality_rate` must be between 0 and 1. The Python SDK wraps this as `upsert_job_type_economics()` (`>= 0.8.0`).
+A declaration **without `unitMetricKey` and `unitLabel` is a `400`**, as is a `unitMetricKey` that is not one of the declared `COUNT` metrics — so always declare at least one `COUNT` metric that counts the unit of work, even if the only outcome you care about is a rate. Metric fields: `type` `COUNT` | `DURATION` | `PERCENT` | `MONEY` | `SCORE`; `direction` `HIGHER_IS_BETTER` | `LOWER_IS_BETTER`; `aggregation` `SUM` | `AVG` | `LAST`; `resolution` `PER_JOB` for outcome metrics, or `PERIOD` for facts posted to `.../jobs/types/{agenticJobType}/facts` (each fact carries `periodStart`, `periodEnd`, a declared `dimensionKey` / `dimensionValue`, `key` and `value`). The PUT replaces the whole declaration. Money is USD only, and a `PERCENT` value is a fraction from 0 to 1. A Job with no `agenticJobType`, an undeclared key, or a `PERIOD`-resolution key sent on an outcome returns `400`. `reported_value` is reserved (it mirrors `outcomeValue`), and `quality_rate` must be between 0 and 1. The Python SDK wraps this as `upsert_job_type_economics()` (`>= 0.8.0`) and the Node SDK as `upsertJobTypeEconomics()` (`>= 2.3.0`); the Go SDK has no wrapper.
 
 **Pre-AI baseline** (optional, unlocks "before vs after"): `POST .../jobs/types/{agenticJobType}/baselines` with `effectiveFrom` (required, ISO-8601) and any of `costPerUnit`, `minutesPerUnit`, `qualityRate` (0-1), `hourlyRate`, `headcount`, and a throughput (`throughputValue` with `throughputPeriod` `HOUR` | `DAY` | `WEEK` | `MONTH`, and `throughputScope` `TEAM` | `PER_PERSON`). Baselines are versioned, never edited: post a new one with a later `effectiveFrom`. Baselines and facts are refused until the job type has economics. Ask the customer for these numbers — never invent a baseline.
 
@@ -683,11 +687,13 @@ Body: a bare JSON array, not an object — at most 200 entries, unique keys
 
 `201` on success, `404` if the Job does not exist yet. Each entry also accepts `recordedBy`, `reason` (required when the entry replaces a value the Job already has) and `recordedAt` (not in the future, not older than a year). Facts are append-only: replacing one deactivates the old value, it is never deleted.
 
+Read them back with `GET` on the same path (`page` from 0, `size` up to 100): each value comes with its `provenance`, `recordedBy`, `source`, `reason`, `recordedAt` and `active`, which is `false` once a later value replaced it. After an append that timed out, check here before sending it again. SDK wrappers: `list_job_outcome_metrics()` (Python `>= 0.18.0`), `listJobOutcomeMetrics()` (Node `>= 2.3.0`), `ListOutcomeMetrics` (Go `>= 1.3.0`).
+
 Option C — **via Dashboard UI** (for manual reporting or testing):
 1. Go to https://app.revenium.ai/costs-revenue/roi-dashboard
 2. Click **All Jobs** to see the list of tracked Jobs
 3. Select a Job from the list
-4. Click the **Report Outcome** button and fill in the outcome type + monetary value. On a Job that already has an outcome the button reads **Correct Outcome** instead: it asks for the mandatory change `reason`, and once saved the job page grows an **Outcome History** trail showing every revision, who made it and why.
+4. Click the **Report Outcome** button and fill in the outcome type + monetary value. On a Job that already has an outcome the button reads **Correct Outcome** instead: it asks for a mandatory **Reason for this change**. The page shows the current outcome only; read every revision, who made it and why, with `GET .../outcome/history`.
 
 **Reference**: For the full outcome-reporting payload shape, see https://docs.revenium.io/instrument-your-agents/agent-outcomes.md. For the machine-readable API surface (useful for constructing requests programmatically), fetch https://revenium.readme.io/llms.txt.
 
@@ -701,7 +707,7 @@ Three layers can answer `429`, and **metering and outcome reporting are limited 
 
 | Bucket | Paths | Limit |
 |---|---|---|
-| `metering` | `/meter/v2/**` and `/v2/otlp/**` — the ingestion calls | 1,000 req/sec per account, **and** 100 req/sec per API key |
+| `metering` | `/meter/v2/**` (its `/otlp/**` paths included) — the ingestion calls | 1,000 req/sec per account, **and** 100 req/sec per API key |
 | `platform` | `/profitstream/v2/api/**` and `/v2/sdk/**` — Jobs, outcomes, `/users/me`, everything else | 50 req/sec per account |
 | `analytics` | AI metrics, traces, billing analytics, chart and cost-attribution reads | 100 req/sec per account |
 
@@ -711,7 +717,7 @@ Every key in the account shares a bucket; on metering, a single key is also capp
 
 **Telling them apart:** `X-RateLimit-*` headers and a body with `"type": "rate_limit_error"` mean the application (2 or 3); a body with `"error": "rate_limited"` and only `Retry-After` means the edge (1).
 
-Full reference: https://docs.revenium.io/integrations/rate-limits.md. This is why the outcome-`404` retry above must be a backoff and not a loop: a tight retry on a Job that hasn't materialized yet is exactly the repeated-`404` pattern the limiter blocks, and the block then lands on every outcome call that key makes for that team. Metering keeps flowing either way: its calls carry no `teamId`, so they count under a different scope from the outcome calls — even for the Node process that meters and reports outcomes on one `rev_sk_*` key.
+Full reference: https://docs.revenium.io/integrations/rate-limits.md. This is why the outcome-`404` retry above must be a backoff and not a loop: a tight retry on a Job that hasn't materialized yet is exactly the repeated-`404` pattern the limiter blocks, and the block then lands on every outcome call that key makes for that team. Metering keeps flowing either way: its calls carry no `teamId`, so they count under a different scope from the outcome calls.
 
 ### Retry safety for metering (`Idempotency-Key`)
 
@@ -936,7 +942,7 @@ When running `npx @revenium/revvy` without `--non-interactive`, the wizard goes 
 | Provider | Import to add | Pattern |
 |----------|--------------|---------|
 | OpenAI | `import { Initialize, GetClient } from "@revenium/middleware/openai"` | Client wrapper — replace `new OpenAI()` with `GetClient()` |
-| Anthropic | `import "@revenium/middleware/anthropic"` | Auto-patches — add `usageMetadata` in `.create()` params. Under `"moduleResolution": "NodeNext"` the SDK's type augmentation does not apply as of `2.1.0` (TS2769 "'usageMetadata' does not exist"); it type-checks under `bundler` resolution, and on NodeNext the params need a cast until the SDK fixes it |
+| Anthropic | `import "@revenium/middleware/anthropic"` | Auto-patches — add `usageMetadata` in `.create()` params. Under `"moduleResolution": "NodeNext"` the SDK's type augmentation does not apply in an ES module project as of `2.3.0` (TS2769 "'usageMetadata' does not exist"); it type-checks under `bundler` resolution and in a CommonJS project, and otherwise the params need a cast until the SDK fixes it |
 | Google GenAI (`@google/genai`, incl. `vertexai: true`) | `import "@revenium/middleware/google/genai"` (`>= 2.1.0`) | Meters the app's own `GoogleGenAI` client on import — keep the calls and add `usageMetadata` to `models.generateContent` / `generateContentStream` / `embedContent` params, or once to `chats.create`. Load it before the first call and the same way as `@google/genai` (both `import` or both `require`) |
 | Google GenAI on the older `@google/generative-ai` | `import { GoogleGenAIController } from "@revenium/middleware/google/genai"` | Controller wrapper — `new GoogleGenAIController().createChat(prompts, model, usageMetadata)`; metadata is the third argument |
 | Vertex AI (`@google-cloud/vertexai`) | `import { VertexAIController } from "@revenium/middleware/google/vertex"` | Controller pattern — `createChat(prompts, model, usageMetadata, projectId?, location?)`; metadata stays third. Imagen and Veo calls (`generateImages`, `generateVideos`, …) are metered only through this controller |
@@ -946,11 +952,17 @@ When running `npx @revenium/revvy` without `--non-interactive`, the wizard goes 
 
 There is no bare `@revenium/middleware/google` subpath, and no `@revenium/openai` / `@revenium/anthropic` packages any more (both are deprecated on npm in favour of `@revenium/middleware`). Azure OpenAI is detected inside the OpenAI wrapper; Bedrock, Foundry and Vertex Claude are detected inside the Anthropic patch from the client `baseURL`. Since `2.0.0` the Node SDK loads `.env.local` and `.env` from the working directory itself. `2.1.0` meters Gemini, fal.ai and Anthropic Message Batches on its own — remove any `trackGoogleUsageAsync` call when upgrading, or Gemini usage is counted twice.
 
-**Provider attribution moved in `revenium-python-sdk 0.14.0`:** Claude called through Bedrock is recorded under Bedrock, and OpenAI-client calls pointed at OpenRouter under OpenRouter. A budget, alert or filter scoped to a provider shifts with it, so tell the developer when an upgrade crosses that version.
+**Upgrades that move spend to another provider name.** A budget, alert or filter scoped to a provider stops matching when the name changes, so tell the developer when an upgrade crosses one of these:
+
+- **Python `0.14.0`** — Claude called through Bedrock is recorded under Bedrock, and OpenAI-client calls pointed at OpenRouter under OpenRouter.
+- **Python `0.18.0`** — LiteLLM calls are recorded under the provider that served them (`ANTHROPIC`, `OPENAI`, `Google`, `Bedrock`, `Azure`, …) instead of `LITELLM`.
+- **Node `2.3.0`** — LiteLLM calls to Gemini, Vertex AI, Azure, Mistral and Bedrock models are recorded as `Google`, `Azure`, `Mistral` and `AWS`, and Claude through `claude.googleapis.com` as `Google`.
+
+Limits scoped to a **job type** also start refusing calls from Python `0.17.0`, Node `2.3.0` and Go `1.3.0`; older SDKs ignored that filter or applied the limit to every call.
 
 **Detected but not auto-instrumented.** revvy's detection is deliberately wider than its transforms: it also flags **LangChain** (`langchain`, `langchain-openai`, `langchain-anthropic`, `@langchain/*`), **fal.ai** (`fal-client`, `@fal-ai/client`), **Vercel AI SDK**, **AWS Bedrock** and **Go** provider SDKs, none of which have an automatic transform. Those show up as `Skipped [provider]: no transform` — expected output, not a failure. Wire them by hand: Python and Node use the tables above.
 
-**Go** is metered by the multi-module `github.com/revenium/revenium-go-sdk` (`v1.1.9`): one module per provider — `/openai` (also Azure and xAI), `/anthropic` (also Bedrock), `/google` (also Vertex), `/perplexity`, `/litellm`, `/ollama`, `/groq`, `/grok`, `/fal`, `/runway` — plus `/core/jobs` for outcomes. The pattern is `if err := Initialize(opts...); err != nil { ... }`, then `client, err := GetClient()` and `defer client.Close()`, with per-call metadata through the context: `core.WithUsageMetadata(ctx, map[string]interface{}{"organizationName": ..., "taskType": ...})` (fal and Runway also accept a trailing metadata argument; context wins). The wrapped client exposes method chains (`client.Chat().Completions().New(ctx, params)`, `client.Messages().CreateMessage(ctx, params)`, `client.Models().GenerateContent(...)`), so a project on the raw upstream SDK (`openai/openai-go/v3`, `anthropics/anthropic-sdk-go`, `google.golang.org/genai`) is migrated to the wrapped client rather than patched; `sashabaranov/go-openai`, `cloud.google.com/go/vertexai` and `fal-go` are detected but not wrapped. The old `github.com/revenium/revenium-middleware-*-go` modules are deprecated and redirect here. Go floors: `openai`/`perplexity` need Go 1.25, `anthropic`/`google` 1.24, `litellm`/`ollama` 1.22, the rest 1.21. `Initialize()` reads `.env.local` and `.env` from the working directory (`REVENIUM_ENV_FILES_DISABLE=true` turns that off).
+**Go** is metered by the multi-module `github.com/revenium/revenium-go-sdk` (`v1.3.1`): one module per provider — `/openai` (also Azure and xAI), `/anthropic` (also Bedrock), `/google` (also Vertex), `/perplexity`, `/litellm`, `/ollama`, `/groq`, `/grok`, `/fal`, `/runway` — plus `/core/jobs` for outcomes. The pattern is `if err := Initialize(opts...); err != nil { ... }`, then `client, err := GetClient()` and `defer client.Close()`, with per-call metadata through the context: `core.WithUsageMetadata(ctx, map[string]interface{}{"organizationName": ..., "taskType": ...})` (fal and Runway also accept a trailing metadata argument; context wins). The wrapped client exposes method chains (`client.Chat().Completions().New(ctx, params)`, `client.Messages().CreateMessage(ctx, params)`, `client.Models().GenerateContent(...)`), so a project on the raw upstream SDK (`openai/openai-go/v3`, `anthropics/anthropic-sdk-go`, `google.golang.org/genai`) is migrated to the wrapped client rather than patched; `sashabaranov/go-openai`, `cloud.google.com/go/vertexai` and `fal-go` are detected but not wrapped. The old `github.com/revenium/revenium-middleware-*-go` modules are deprecated and redirect here. Go floors: `openai`/`perplexity` need Go 1.25, `anthropic`/`google` 1.24, `litellm`/`ollama` 1.22, the rest 1.21. `Initialize()` reads `.env.local` and `.env` from the working directory (`REVENIUM_ENV_FILES_DISABLE=true` turns that off).
 
 **Python extras.** Install only the providers in use — the extra names are `openai`, `anthropic`, `google`, `google-genai`, `google-vertex`, `litellm`, `litellm-proxy`, `ollama`, `perplexity`, `perplexity-openai`, `perplexity-native`, `fal`, `langchain`, `griptape`, and they combine: `pip install "revenium-python-sdk[openai,anthropic,langchain]"`.
 
@@ -984,7 +996,7 @@ The fields every onboarding deals with. **YOU set** rows are per-call metadata, 
 | `cacheReadTokenCount` | Auto-captured | Prompt-cache hits, integer, as the provider reports them |
 | `cacheCreationTokenCount` | Auto-captured | Prompt-cache writes, integer — the total across every TTL bucket below |
 | `cacheCreation5mTokenCount` / `cacheCreation1hTokenCount` | Auto-captured (Anthropic, Bedrock, LiteLLM) | Split of the cache writes by TTL, so 1-hour writes are priced at their own rate |
-| `cacheCreation12hTokenCount` | Auto-captured (Python, OpenAI Responses `ttl_12h_tokens`) | OpenAI's 12-hour cache writes. The three buckets must not add up to more than `cacheCreationTokenCount`: the call is still accepted, but every write is then priced at the 5-minute rate |
+| `cacheCreation12hTokenCount` | Auto-captured (OpenAI Responses `ttl_12h_tokens`; Node `>= 2.3.0`, Go `>= 1.2.0`) | OpenAI's 12-hour cache writes. The three buckets must not add up to more than `cacheCreationTokenCount`: the call is still accepted, but every write is then priced at the 5-minute rate |
 | `reasoningTokenCount` | Auto-captured | Reasoning / thinking tokens, integer |
 | `isStreamed` | Auto-captured | Boolean — whether the response was streamed |
 | `timeToFirstToken` | Auto-captured | Milliseconds from `requestTime` to `completionStartTime` |
@@ -1000,7 +1012,7 @@ The fields every onboarding deals with. **YOU set** rows are per-call metadata, 
 
 ### Per-SDK + per-provider extras (verify against your installed SDK version)
 
-The fields below are accepted by the ingestion API but are NOT uniformly exposed across SDKs. Verified against the published `@revenium/middleware@2.1.0` (typed `UsageMetadata` and its metadata builder), `revenium-python-sdk@0.16.1` (`_core/fields.py`) and `revenium-go-sdk@1.1.9` (`core/metering`). **Before promising any of these to a developer**, check the SDK version they have installed and the typed `UsageMetadata` interface that ships with it — a field the installed version doesn't know is silently dropped, and on the Node Anthropic path an unknown `usageMetadata` key can fail the provider call outright.
+The fields below are accepted by the ingestion API but are NOT uniformly exposed across SDKs. Verified against the published `@revenium/middleware@2.3.0` (typed `UsageMetadata` and its metadata builder), `revenium-python-sdk@0.18.0` (`_core/fields.py`) and `revenium-go-sdk@1.3.1` (`core/metering`). **Before promising any of these to a developer**, check the SDK version they have installed and the typed `UsageMetadata` interface that ships with it — a field the installed version doesn't know is silently dropped, and on the Node Anthropic path an unknown `usageMetadata` key can fail the provider call outright.
 
 Legend: ✅ per-call settable · auto the SDK fills it · ❌ not supported (the SDK never sends it — reachable only through the direct metering call)
 
@@ -1009,26 +1021,26 @@ Legend: ✅ per-call settable · auto the SDK fills it · ❌ not supported (the
 | `retryNumber`, `environment`, `region`, `parentTransactionId`, `transactionName`, `traceType` / `traceName` | ✅ | ✅ | ✅ |
 | `pricingTier` (STANDARD / BATCH) | ❌ | ✅ | ✅ |
 | `skillName` and the five other `skill*` fields (see below) | ✅ (`>= 1.2.0`) | ✅ (`>= 0.6.0`) | ✅ |
-| `agentVersion` | ❌ | ✅ (`>= 0.8.0`) | ✅ |
+| `agentVersion` | ✅ (`>= 2.3.0`) | ✅ (`>= 0.8.0`) | ✅ |
 | `subagentType` | ✅ chat + embed only | ✅ (`>= 0.9.0`) | ✅ |
-| `squadId` / `squadName` / `squadRole` | ❌ | ❌ | ✅ |
-| `requestedServiceTier` / `actualServiceTier` | ❌ | ✅ OpenAI, Google, fal | ✅ |
+| `squadId` / `squadName` / `squadRole` | ✅ (`>= 2.3.0`) | ❌ | ✅ |
+| `requestedServiceTier` / `actualServiceTier` | ✅ (also auto, `>= 2.3.0`) | ✅ OpenAI, Google, fal | ✅ |
 | `costMultiplier` | ❌ | ✅ OpenAI, Google, fal | ✅ |
-| `temperature` | ✅ | ❌ | ✅ (auto on Google) |
-| `systemFingerprint` | ✅ | auto (LiteLLM client) | ✅ (auto on OpenAI-compatible) |
+| `temperature` | ✅ (also auto, `>= 2.3.0`) | ❌ | ✅ (auto on Google) |
+| `systemFingerprint` | ✅ (also auto on OpenAI, Azure and LiteLLM, `>= 2.3.0`) | auto (LiteLLM client) | ✅ (auto on OpenAI-compatible) |
 | `mediationLatency` | ✅ | auto (LiteLLM proxy) | ✅ |
-| `inferenceGeo` | ❌ | ✅ | ❌ |
+| `inferenceGeo` | ✅ (also auto on Anthropic, `>= 2.3.0`) | ✅ | ✅ (also auto on Anthropic, `>= 1.2.0`) |
 | `effort`, `promptId`, `promptLength`, `querySource`, `speed` | ✅ chat + embed only | ✅ (`effort >= 0.7.0`) | ✅ |
-| `clientSurface` | ❌ | ✅ (`>= 0.10.0`) | ✅ |
-| `entrypoint`, `ccrSessionId` | ❌ | ✅ (`entrypoint >= 0.11.0`) | ❌ |
-| `codingAssistantAccountUuid` | ❌ | ✅ OpenAI only | ✅ |
-| `subscriptionTier` | ❌ | ✅ OpenAI, Google, fal | ✅ |
-| `modelHost` | ❌ | auto (LiteLLM proxy) | ❌ |
-| `subscriberEmailSource` | ❌ | ❌ | ❌ |
-| `errorCode` | ❌ | auto (failed calls) | auto (failed calls) |
-| `errorReason` | ✅ (auto on Google) | auto (failed calls) | ✅ (also auto) |
-| `billingSkipped` | ❌ | ❌ | ✅ |
-| `skipReason` | ❌ | ❌ | ❌ |
+| `clientSurface` | ✅ chat + embed only (`>= 2.3.0`) | ✅ (`>= 0.10.0`) | ✅ |
+| `entrypoint`, `ccrSessionId` | ✅ chat + embed only (`>= 2.3.0`) | ✅ (`entrypoint >= 0.11.0`) | ✅ (`>= 1.2.0`) |
+| `codingAssistantAccountUuid` | ✅ chat + embed only (`>= 2.3.0`) | ✅ OpenAI only | ✅ |
+| `subscriptionTier` | ✅ chat + embed only (`>= 2.3.0`) | ✅ OpenAI, Google, fal | ✅ |
+| `modelHost` | ✅ (also auto on cloud-hosted calls, `>= 2.3.0`) | auto (LiteLLM) | ✅ (`>= 1.2.0`) |
+| `subscriberEmailSource` | ✅ chat + embed only (`>= 2.3.0`) | ❌ | ✅ (`>= 1.2.0`) |
+| `errorCode` | ✅ (also auto except LiteLLM and fal, `>= 2.3.0`) | auto (failed calls, except fal) | auto (failed calls) |
+| `errorReason` | ✅ (also auto except LiteLLM and fal, `>= 2.3.0`) | auto (failed calls, except fal) | ✅ (also auto) |
+| `billingSkipped` | ✅ (`>= 2.3.0`) | ❌ | ✅ |
+| `skipReason` | ✅ (`>= 2.3.0`) | ❌ | ✅ (`>= 1.2.0`) |
 | `cacheCreationTokenCost` / `cacheReadTokenCost` | ❌ | ❌ | ✅ |
 
 "Chat + embed only" means the Node SDK writes the field on chat and embedding records but not on image, audio or video ones. Python and Go write the coding-assistant and prompt-context fields on completions only.
@@ -1049,7 +1061,7 @@ Legend: ✅ per-call settable · auto the SDK fills it · ❌ not supported (the
 | `billingSkipped` | boolean | `true` records the call at $0 cost |
 | `skipReason` | `FREE_TIER` \| `RATE_LIMITED` \| `QUOTA_EXCEEDED` \| `CONTENT_POLICY_VIOLATION` \| `CAPACITY_UNAVAILABLE` \| `SERVICE_UNAVAILABLE` | Why no charge applies |
 
-**On the SDK path, leave all four alone.** Python and Go write `errorCode` and `errorReason` themselves on a failed provider call, so setting them as well double-reports the failure. The Node SDK fills `errorReason` only on Google and never sends `errorCode`: a failed OpenAI or Anthropic call from Node reaches Revenium without either, and is visible only through the app's own error handling — don't paper over that by setting them on successful calls. Setting `billingSkipped` on a billable call, from any SDK, zeroes real spend. **On the direct metering call** (no SDK, or a provider no SDK wraps), they are how a failed or free call is recorded: send `errorCode` + `errorReason` with `stopReason: "ERROR"` for a provider failure, and `billingSkipped: true` with a `skipReason` for a call that genuinely cost nothing (a free-tier quota, a rate-limited request the provider did not bill).
+**On the SDK path, leave all four alone.** All three SDKs write `errorCode` and `errorReason` themselves on a failed provider call, so setting them as well overrides or double-reports the failure. Node does it from `2.3.0`: before that a failed OpenAI or Anthropic call reached Revenium without either, so upgrade rather than setting them by hand. Two paths still send no record when a call fails: the LiteLLM proxy from Node, and fal.ai from Node and Python. Those failures show only in the app's own error handling. Setting `billingSkipped` on a billable call, from any SDK, zeroes real spend. **On the direct metering call** (no SDK, or a provider no SDK wraps), they are how a failed or free call is recorded: send `errorCode` + `errorReason` with `stopReason: "ERROR"` for a provider failure, and `billingSkipped: true` with a `skipReason` for a call that genuinely cost nothing (a free-tier quota, a rate-limited request the provider did not bill).
 
 ### Coding-assistant client fields
 
@@ -1068,17 +1080,17 @@ These describe a coding-assistant **client** — Claude Code, Codex, Cursor, Cop
 | `codingAssistantAccountUuid` | string | The client's account id |
 | `subscriptionTier` | string, e.g. `pro`, `free`, `unknown` | The client account's plan |
 | `subscriberEmailSource` | max 20 | Provenance of the subscriber email (where the client read it) |
-| `modelHost` | max 50; `bedrock` \| `foundry` \| `vertex` \| `anthropic` | Where the model was served when the client routes through a cloud |
+| `modelHost` | max 50; e.g. `bedrock`, `foundry`, `vertex`, `anthropic` | Which infrastructure billed the call. Node also fills it on cloud-hosted calls, LiteLLM models prefixed `bedrock/`, `vertex_ai/`, `azure/` or `azure_ai/` included; Python fills it on every LiteLLM call with the provider LiteLLM used |
 
 A value outside the character set or over the cap is rejected with `400`, not truncated.
 
 ### Pricing geography (`inferenceGeo`)
 
-`inferenceGeo` (max 16, `[A-Za-z0-9_-]`) changes what a call costs: `"us"` means the provider ran it under US-only inference, which carries a residency surcharge. Only the Python SDK forwards it, and it drops the field from Claude records Anthropic does not bill that way; elsewhere, send it on the direct metering call only when the provider response says the call ran with that geography. Never set it from a config default.
+`inferenceGeo` (max 16, `[A-Za-z0-9_-]`) changes what a call costs: `"us"` means the provider ran it under US-only inference, which carries a residency surcharge. Node (`>= 2.3.0`) and Go (`>= 1.2.0`) read it from the Anthropic response themselves; Python forwards the value you pass and drops it from Claude records Anthropic does not bill that way. Set it, or send it on the direct metering call, only when the provider response says the call ran with that geography. Never set it from a config default.
 
 ### Matrix versions
 
-This matrix shifts as SDK releases land — between `@revenium/middleware@1.1.10` / `revenium-python-sdk@0.6.0` and the versions above, the Node Anthropic path gained per-call metadata and Node gained the `skill*` fields. If the developer is on a newer version than the ones named above, re-check the typed interface rather than trusting this table.
+This matrix shifts as SDK releases land — between `@revenium/middleware@2.1.0` / `revenium-go-sdk@1.1.9` and the versions above, Node went from ❌ to ✅ on squads, agent version, service tiers, failed-call and coding-assistant fields, and Go on `skipReason`, `modelHost`, `inferenceGeo`, `entrypoint` and `ccrSessionId`. If the developer is on a newer version than the ones named above, re-check the typed interface rather than trusting this table.
 
 ### Skill attribution (Python `>= 0.6.0`, Node `>= 1.2.0`)
 
@@ -1088,10 +1100,10 @@ Six fields attribute a call to the **named skill** that produced it, for agents 
 |---|---|---|
 | `skill_name` | free-form, max 256 | The name of the skill that drove the call (e.g. `code-review`). Resolved server-side into a shared skill catalog — it is not a generic task label, use `taskType` for that. |
 | `skill_source` | `bundled` \| `projectSettings` \| `userSettings` \| `plugin` | **Closed vocabulary, case-sensitive.** The four values map to the Origin badges Vendor / Individual / Project / Marketplace; anything unrecognized (or missing) falls into **Other**, which tells the customer nothing. Send one of the four exactly, or omit the field. |
-| `skill_kind` | `workflow` | Only meaningful for workflow skills; omit otherwise. |
+| `skill_kind` | `workflow` (max 50) | Only meaningful for workflow skills; omit otherwise. |
 | `skill_plugin_name` | free-form, max 256 | The plugin providing the skill. Only set when `skill_source` is `plugin`. |
 | `skill_marketplace_name` | free-form, max 256 | Where the plugin was installed from. |
-| `skill_invocation_trigger` | max **32** chars; commonly `user-slash`, `claude-proactive`, `nested-skill` | What triggered the invocation. Separates user-invoked from proactive usage. The 32-char cap is much tighter than the others — the API does not reject a longer value, but the store holds 32 characters, so keep it short. |
+| `skill_invocation_trigger` | max **32** chars; commonly `user-slash`, `claude-proactive`, `nested-skill` | What triggered the invocation. Separates user-invoked from proactive usage. The 32-char cap is much tighter than the others, and a longer value that reaches the API is a `400` that loses the whole record. |
 
 ---
 
@@ -1139,14 +1151,18 @@ npx @revenium/revvy check
 
 | Problem | Cause | Solution |
 |---------|-------|----------|
-| `Invalid API key` | Key is wrong or expired | Get your API key at https://app.revenium.ai/connections/sdk-setup |
+| `Invalid API key` | Key is wrong or expired | Get your API key at https://app.revenium.ai/connections/api-keys |
 | `Cannot reach Revenium API` | Network issue or wrong base URL | Check connectivity and REVENIUM_METERING_BASE_URL |
 | `No AI provider SDKs detected` | No openai/anthropic in dependencies | Install AI SDK packages first |
-| `Instrumented 0 files` | Already instrumented or no transforms | Run `revvy check` to verify status |
+| `Instrumented 0 files` | Already instrumented, no transforms, or every file failed (see the `Could not change` lines) | Run `revvy check` to verify status |
+| `Could not change [file]: [reason]` | Setup could not read, back up or write that source file | Fix the reason (often a read-only file or folder), then run setup again |
+| `[file]: left alone because it changed while setup was running` | The file was saved while setup was changing it, by a person or a tool such as a formatter | The saved version is kept. Run setup again if this file still needs setting up |
 | `Skipped [provider]: no transform` | Provider not yet supported | Add middleware import manually (see Middleware Patterns) |
 | Check shows wrapped but metering not appearing | SDK not installed or API key not set | Install revenium-python-sdk/`@revenium/middleware` and set REVENIUM_METERING_API_KEY |
 | Anthropic returns `400: "usageMetadata: Extra inputs are not permitted"` | App was launched under `tsx` — middleware silently failed to patch | Run via the production entry point (Vite/Next.js dev server, compiled `tsc`+`node`, or `vitest`). `tsx` is not supported. |
-| 403 on outcome POST | Using metering key (`rev_mk_*`) instead of write key | Outcome API requires a `rev_sk_*` write key: Python reads `REVENIUM_WRITE_API_KEY`; Node reads the same variable, so only the process that reports outcomes runs on the write key (`REVENIUM_METERING_API_KEY=rev_sk_...`) and the rest keep `rev_mk_*`; Go passes it to `jobs.NewJobClient` |
+| 403 on outcome POST | Using metering key (`rev_mk_*`) instead of write key | Outcome API requires a `rev_sk_*` write key: Python and Node (`>= 2.3.0`) read `REVENIUM_WRITE_API_KEY`, while metering stays on `REVENIUM_METERING_API_KEY`; Go passes it to `jobs.NewJobClient`. Node `2.2.0` and older send the metering key: upgrade |
+| Node jobs call throws `ConfigurationError` | No write key, or no team | Set `REVENIUM_WRITE_API_KEY` to a `rev_sk_*` key and `REVENIUM_TEAM_ID` to the hashed team id |
+| Metering returns `400` naming a field | A text value is longer than its cap | Shorten it (the common caps are under "Optional call-attribution fields"). The whole record was refused, not only the field |
 | 403 on outcome POST with a `rev_sk_*` key | The key's owner is only a Member or Department Admin | Create the write key as an account, tenant or organization admin; `/users/me` succeeding does not prove the key can report outcomes |
 | 429 with `{"error":"rate_limited"}` and no `X-RateLimit-*` headers | Edge limit: over 300 management-API calls per key in 60 seconds | Wait 60 seconds and pace the script below 5 requests per second per key |
 | Metering returns 201 but nothing appears | Strict ingestion mode dropped the record after ingestion | Check `GET /profitstream/v2/api/tenants/{tenantId}/ingestion-failures`, create the missing organization, product or subscriber, and resend with a fresh `Idempotency-Key` (the original one replays the cached `201`) |
@@ -1166,9 +1182,9 @@ npx @revenium/revvy check
 | Command | Code | Meaning |
 |---------|------|---------|
 | `revvy --non-interactive` | 0 | At least one AI call site was found. **Read the closing summary** — `0` also covers runs where metering is NOT active yet for some or all calls: call sites in a language revvy has no transform for, or Node OpenAI / Perplexity calls still on the SDK's own client. The summary lists those calls; `revvy check` gives the fix for each. |
-| `revvy --non-interactive` | 1 | Nothing was set up and no files were written: auth failure, missing API key, invalid `--base-url`, no project found, or no AI SDK calls detected |
+| `revvy --non-interactive` | 1 | Nothing was set up and no files were written: auth failure, missing or malformed API key, invalid `--base-url`, no project found, or no AI SDK calls detected |
 | `revvy --non-interactive --dry-run` | 0 | Preview complete, nothing written |
-| `revvy --non-interactive --dry-run` | 1 | No AI SDK calls detected — a real run would set nothing up |
+| `revvy --non-interactive --dry-run` | 1 | Malformed API key, invalid `--base-url`, or no AI SDK calls detected — a real run would set nothing up |
 | `revvy check` | 0 | All AI calls are properly wrapped |
 | `revvy check` | 1 | Unwrapped calls or missing middleware detected |
 | `revvy check --warn-only` | 0 | Always 0 — findings (if any) are printed but do not fail CI |
@@ -1181,7 +1197,7 @@ npx @revenium/revvy check
    - Python: `pip install "revenium-python-sdk[openai,anthropic]" python-dotenv`
    - Node: `npm install @revenium/middleware dotenv`
 
-2. **Set the API key** in `.env` or environment: `REVENIUM_METERING_API_KEY=<your-key>` — get it at https://app.revenium.ai/connections/sdk-setup. The Node (`>= 2.0.0`) and Go (`>= 1.1.9`) SDKs read `.env.local` and `.env` from the working directory themselves; for Python, revvy loads `.env` with `python-dotenv` (in the install line) ahead of the middleware import in each file it instruments, and without `python-dotenv` the variable has to be exported.
+2. **Set the API key** in `.env` or environment: `REVENIUM_METERING_API_KEY=<your-key>` — get it at https://app.revenium.ai/connections/api-keys. The Node (`>= 2.0.0`) and Go (`>= 1.1.9`) SDKs read `.env.local` and `.env` from the working directory themselves; for Python, revvy loads `.env` with `python-dotenv` (in the install line) ahead of the middleware import in each file it instruments, and without `python-dotenv` the variable has to be exported.
 
 3. **Run the app** — every call `revvy check` reports as wrapped is metered; Node OpenAI and Perplexity calls start once they move to the wrapped client (follow the `// TODO(revenium)` comments)
 

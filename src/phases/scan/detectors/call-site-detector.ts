@@ -164,11 +164,20 @@ function buildMethodRegex(methodChain: string): RegExp {
   return new RegExp(`(?<!\\w)${tail}\\s*\\(`, "g");
 }
 
+const REVVY_WRITTEN_IMPORT_RE =
+  /^[ \t]*import revenium_middleware\S*[ \t]+#.*\bauto-patches\b.*$/gm;
+
+// The import revvy writes shows that metering is loaded, not that the file makes AI calls.
+function extractPythonMarkerImports(source: string): Set<string> {
+  return extractPythonImports(source.replace(REVVY_WRITTEN_IMPORT_RE, ""));
+}
+
 interface RegexCallSiteParams {
   filePath: string;
   content: string;
   patterns: ProviderPattern[];
   importsOfFile: Set<string>;
+  markerImportsOfFile: Set<string>;
 }
 
 interface RawMatch {
@@ -185,6 +194,7 @@ function regexFindCallSites({
   content,
   patterns,
   importsOfFile,
+  markerImportsOfFile,
 }: RegexCallSiteParams): CallSite[] {
   const lines = content.split("\n");
   const raw: RawMatch[] = [];
@@ -192,7 +202,7 @@ function regexFindCallSites({
   for (const provider of patterns) {
     if (
       !hasAnyImport(provider.packageNames, importsOfFile) &&
-      !hasAnyImport(provider.instrumentationImports, importsOfFile)
+      !hasAnyImport(provider.instrumentationImports, markerImportsOfFile)
     ) continue;
 
     for (const cp of provider.callPatterns) {
@@ -295,11 +305,16 @@ export async function detectCallSites(
           language === "python"
             ? extractPythonImports(content)
             : extractGoImports(content);
+        const markerImportsOfFile =
+          language === "python"
+            ? extractPythonMarkerImports(content)
+            : importsOfFile;
         sites = regexFindCallSites({
           filePath: relativePath,
           content,
           patterns,
           importsOfFile,
+          markerImportsOfFile,
         });
       }
 

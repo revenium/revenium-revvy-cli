@@ -1,0 +1,195 @@
+name: Publish
+
+on:
+  push:
+    tags: ["v*"]
+  # A pull request that changes this workflow rehearses it: it builds and scans, and cannot publish.
+  pull_request:
+    paths: [".github/workflows/publish.yml"]
+  workflow_dispatch:
+    inputs:
+      inject_eicar:
+        description: "Pack the harmless EICAR anti-virus test file into the package; the scan must then fail"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# bash by name runs with pipefail, so a failed command inside a pipe fails its step.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Require the tag to match the package version and to be on main
+        if: github.event_name == 'push'
+        run: |
+          version=$(jq -r .version package.json)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in package.json"
+            exit 1
+          fi
+          if ! grep -qF "VERSION = \"$version\"" src/constants/version.ts; then
+            echo "::error::src/constants/version.ts does not carry version $version"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::Tag $GITHUB_REF_NAME points at a commit that is not on main"
+            exit 1
+          fi
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install the locked dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm build
+
+      - name: Add the EICAR test file
+        if: inputs.inject_eicar
+        run: printf '%s%s%s' 'X5O!P%@AP[4\PZX54(P^)7CC)7}$' 'EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$' 'H+H*' > dist/eicar.com
+
+      - name: Pack the package
+        run: |
+          mkdir release
+          npm pack --ignore-scripts --pack-destination release
+
+      # Customers do not get pnpm-lock.yaml: npm resolves the version ranges when they install.
+      - name: Resolve the dependencies a customer gets today
+        run: |
+          mkdir resolved
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund --prefix resolved "$PWD"/release/*.tgz
+
+      - name: Upload the package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+
+      - name: Upload the resolved dependency list
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: resolved
+          path: resolved/package-lock.json
+          if-no-files-found: error
+
+  scan:
+    name: Malware scan
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the lockfile the package was built from
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+
+      - name: Download the resolved dependency list
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: resolved
+          path: resolved
+
+      - name: Scan the package and both dependency lists
+        uses: revenium/.github/malware-scan@24230a826a71f533f16a512a331e677e2456d40a
+        with:
+          path: release
+          lockfiles: |
+            pnpm-lock.yaml
+            resolved/package-lock.json
+
+  publish:
+    name: Publish to npm
+    needs: scan
+    if: >-
+      github.event_name == 'push' && github.ref_type == 'tag'
+      && github.repository == 'revenium/revenium-revvy-cli'
+    runs-on: ubuntu-latest
+    # npm's trusted publisher is registered for this file's name and this environment's name;
+    # renaming either makes npm refuse the upload.
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/@revenium/revvy
+    permissions:
+      id-token: write
+    steps:
+      - name: Download the package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+
+      - name: Download the scan report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: malware-scan-report
+          path: scan-report
+
+      - name: Require the package to have the checksum that was scanned
+        run: |
+          sha256=$(sha256sum release/*.tgz | cut -d' ' -f1)
+          if ! jq -e --arg sha256 "$sha256" \
+            '.verdict == "clean" and ([.files[].sha256] == [$sha256])' scan-report/report.json > /dev/null; then
+            echo "::error::The package ($sha256) is not the one clean file recorded in the scan report"
+            exit 1
+          fi
+          echo "$sha256 matches the scan report"
+
+      # Trusted publishing needs npm 11.5.1 or later, which Node.js 24 brings.
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - name: Publish with npm trusted publishing
+        run: npm publish --ignore-scripts --access public ./release/*.tgz
+
+  release:
+    name: Attach the scan report to the GitHub release
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download the scan report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: malware-scan-report
+          path: scan-report
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" scan-report/report.json --verify-tag --title "$GITHUB_REF_NAME" \
+            --notes "Published to https://www.npmjs.com/package/@revenium/revvy/v/${GITHUB_REF_NAME#v}. The malware scan report for the published package is attached."

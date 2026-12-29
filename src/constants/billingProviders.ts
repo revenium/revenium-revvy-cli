@@ -61,7 +61,7 @@ export const BILLING_PROVIDERS: BillingProviderInfo[] = [
     credentialType: "json_credentials",
     placeholder: '{"apiKey":"sk-...","baseUrl":"https://your-proxy.com"}',
     helpText:
-      "Provide your LiteLLM proxy API key and base URL.",
+      "Provide your LiteLLM proxy API key and base URL. The address must be reachable from the internet: Revenium cannot read a proxy on localhost or a private network.",
   },
   {
     value: "runway",
@@ -89,11 +89,11 @@ export const BILLING_PROVIDERS: BillingProviderInfo[] = [
   },
   {
     value: "cursor",
-    label: "Cursor",
+    label: "Grok Build (formerly Cursor)",
     credentialType: "api_key",
-    placeholder: "Cursor team API key",
+    placeholder: "Grok Build Admin API key",
     helpText:
-      "A Cursor team admin creates an API key with team usage read access at cursor.com/dashboard → Settings → Team → API Keys. Revenium reads the team's billed spend.",
+      "Provide a Grok Build Admin API key, not a personal user key. A team admin creates it at grok.com/dashboard → Settings → Admin API Keys, with the admin:* scope.",
   },
   {
     value: "github_copilot",
@@ -101,7 +101,7 @@ export const BILLING_PROVIDERS: BillingProviderInfo[] = [
     credentialType: "json_credentials",
     placeholder: '{"token":"github_pat_...","orgName":"your-github-org"}',
     helpText:
-      'Provide JSON with a fine-grained token whose resource owner is your organization, with "Organization Copilot metrics" and "Administration" read-only, plus the organization name.',
+      'Provide JSON with a fine-grained token whose resource owner is your organization, with "Organization Copilot metrics" and "Administration" read-only, plus the organization name. Optional: for each person\'s tokens by model, add "enterpriseName" with your GitHub enterprise slug and use a classic token with admin:org, manage_billing:copilot and manage_billing:enterprise, from an enterprise owner or billing manager. Those per-person figures start only once Revenium turns that import on for your team.',
   },
 ];
 
@@ -173,7 +173,7 @@ export const PROVIDER_SYNC_TIMES: Record<string, ProviderSyncMetadata> = {
     expectedMinutes: 10,
     expectedTimeRange: "10 minutes",
     historicalSyncMessage:
-      "Cursor usage is read every 5 minutes; the first figures typically appear within 10 minutes.",
+      "Grok Build usage is read every 5 minutes; the first figures typically appear within 10 minutes.",
   },
   github_copilot: {
     expectedMinutes: 1440,

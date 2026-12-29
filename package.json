@@ -1,6 +1,6 @@
 {
   "name": "@revenium/revvy",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Revvy — AI-powered assistant for Revenium",
   "type": "module",
   "bin": {
@@ -20,7 +20,7 @@
     "dev": "tsup --watch",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src/",
-    "smoke": "esbuild scripts/test-scenarios.ts --bundle --platform=node --target=node18 --format=esm --outfile=dist/smoke.mjs --loader:.ejs=text --banner:js=\"import { createRequire } from 'module'; const require = createRequire(import.meta.url);\" && node dist/smoke.mjs",
+    "smoke": "tsup && esbuild scripts/test-scenarios.ts --bundle --platform=node --target=node18 --format=esm --external:ink --external:react --outfile=dist/smoke.mjs --loader:.ejs=text --banner:js=\"import { createRequire } from 'module'; const require = createRequire(import.meta.url);\" && node dist/smoke.mjs",
     "build:docs": "tsx scripts/build-agent-guide.ts",
     "prepublishOnly": "pnpm build",
     "prepare": "husky"

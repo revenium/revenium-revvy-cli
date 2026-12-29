@@ -103,7 +103,7 @@ export function Instrument({
       state.preview?.totalFiles === 0 &&
       (key.return || _input)
     ) {
-      const emptyResult = { filesModified: 0, totalChanges: 0, changes: [], errors: [] };
+      const emptyResult = { filesModified: 0, totalChanges: 0, changes: [], errors: [], skipped: [] };
       onComplete(emptyResult, state.installCommand);
       return;
     }
@@ -215,6 +215,10 @@ export function Instrument({
 
             {state.result.errors.map((err) => (
               <StatusLine key={err.filePath} icon="✗" label={`${err.filePath}: ${err.error}`} status="error" />
+            ))}
+
+            {state.result.skipped.map((file) => (
+              <StatusLine key={file.filePath} icon="⚠" label={`${file.filePath}: ${file.reason}`} status="warning" />
             ))}
           </>
         )}
