@@ -40,6 +40,7 @@ import {
   previewInstrumentation,
   getInstallCommand,
 } from "../instrument/instrumenter.js";
+import { describeInstrumentError } from "../instrument/describe-instrument-error.js";
 import { EDITOR_GROUP_LABEL, writeEditorFiles, writeGitHubWorkflow } from "../ci-setup/ci-files-writer.js";
 import { NOTHING_SET_UP_EXIT_CODE, hasNothingToSetUp, nothingToSetUpLines } from "../scan/no-ai-calls.js";
 import { relative, resolve } from "path";
@@ -234,6 +235,8 @@ export function NonInteractiveRunner({ args }: { args: NonInteractiveArgs }) {
           );
           if (cancelled) return;
           log(`Instrumented ${instrumentResult.filesModified} files (${instrumentResult.totalChanges} changes)`);
+          for (const error of instrumentResult.errors) log(describeInstrumentError(error), true);
+          for (const file of instrumentResult.skipped) log(`${file.filePath}: ${file.reason}`, true);
 
           const envResult = await writeMeteringEnv(targetDir, args.apiKey, args.baseUrl, { keyVerified: !keyUnverified });
           log(describeEnvWrite(envResult));

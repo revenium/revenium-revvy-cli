@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-12-29
+
+### Changed
+
+- Releases are built, scanned for malware and published to npm by GitHub Actions, with the scan report attached to the GitHub release
+- Agent guide: the per-SDK field matrix is rebuilt from the published `@revenium/middleware` 2.3.0, `revenium-python-sdk` 0.18.0 and `revenium-go-sdk` 1.3.1, with the upgrades that move spend to another provider name
+- Agent guide: Node reports outcomes with `REVENIUM_WRITE_API_KEY` (2.3.0) and keeps its metering key for metering; earlier text told Node projects to run on a write key
+- Agent guide: Jobs return the `agent` that created them; recorded outcome metrics can be read back; the length caps of the common text fields are listed, because a longer value is refused with `400`
+- Agent guide: `CONVERTED` means revenue and `DEFLECTED` means avoided cost, as on the ROI page, whose current labels the guide now uses
+- Billing providers: Cursor is listed as Grok Build, with the place its Admin API key is created now; LiteLLM help says the proxy must be reachable from the internet
+- Billing providers: the GitHub Copilot help names the optional `enterpriseName` and the token scopes it needs for each person's tokens by model
+
+### Fixed
+
+- "Get your API key" links open the API keys page instead of SDK setup
+- Help and error output tidied
+- Python: a comment at the end of an SDK import line no longer hides that file's AI calls from setup and `revvy check`
+- A rerun no longer overwrites the `.revvy-backup` of a source file: the first backup is kept, the next one takes the next free name, and in non-interactive runs `revenium-modified-files.json` names it
+- Setup run with `--non-interactive` now names each source file it could not change and the reason
+- Setup now checks for an edit saved while it is changing a source file: it leaves that file alone and names it, with the reason, in the run's output
+
 ## [1.1.0] - 2026-11-25
 
 ### Added
@@ -89,6 +110,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dry-run mode (`--dry-run`) to preview changes without writing files
 - Test metering event verification before marking setup complete
 
+[1.1.1]: https://github.com/revenium/revenium-revvy-cli/releases/tag/v1.1.1
 [1.1.0]: https://github.com/revenium/revenium-revvy-cli/releases/tag/v1.1.0
 [1.0.2]: https://github.com/revenium/revenium-revvy-cli/releases/tag/v1.0.2
 [1.0.1]: https://github.com/revenium/revenium-revvy-cli/releases/tag/v1.0.1

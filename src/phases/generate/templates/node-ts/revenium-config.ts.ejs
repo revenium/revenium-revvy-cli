@@ -19,10 +19,8 @@
  * Required env vars (loaded from .env automatically):
  *   REVENIUM_METERING_API_KEY=rev_mk_...
  *   REVENIUM_METERING_BASE_URL=https://api.revenium.ai   (optional, default)
- *
- * The jobs API (JobContext / reportJobOutcome) reads the same key. Only the
- * process that reports outcomes needs REVENIUM_METERING_API_KEY to be a write
- * key (rev_sk_...); processes that only meter keep the rev_mk_... key.
+ *   REVENIUM_WRITE_API_KEY=rev_sk_...   (only for job outcome reporting, @revenium/middleware >= 2.3.0)
+ *   REVENIUM_TEAM_ID=<hashed team id>   (only for job outcome reporting)
  */
 <%_ const hasOpenAI = providers.includes('OpenAI') || providers.includes('Azure OpenAI') -%>
 <%_ const hasAnthropic = providers.includes('Anthropic') -%>

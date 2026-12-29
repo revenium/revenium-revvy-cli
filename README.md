@@ -15,7 +15,7 @@ If you're an AI assistant (Claude Code, Cursor, Copilot, etc.) and the user aske
 - **The "AI Outcomes design" conversation you should lead with the developer after the basic instrumentation lands** — using your codebase context to design a meaningful `taskType` / `traceId` / Job ID strategy. This is where the deepest customer value comes from (per-workflow analytics, per-outcome ROI), and it's expected to be part of what you do — not a side quest.
 
 - **Agent guide**: [`src/phases/ci-setup/templates/agentPrompt.ts`](src/phases/ci-setup/templates/agentPrompt.ts) (the same content gets installed into the user's project at `.claude/revvy-agent.md`, `.cursor/...`, `.gemini/...`, `.codex/...` after the first revvy run)
-- **Run non-interactively**: `npx @revenium/revvy --non-interactive --setup-mode instrumentation --customer-id-expression <expr>` (set `REVENIUM_METERING_API_KEY` in env, or pass `--api-key`)
+- **Run non-interactively**: `npx @revenium/revvy --non-interactive --setup-mode instrumentation --customer-id-expression <expr>` (set `REVENIUM_METERING_API_KEY` in env, or pass `--api-key`). Quote a variable passed to `--api-key` (`--api-key "$REVENIUM_METERING_API_KEY"`): the shell splits an unquoted value that holds a space or a line break, and the error about the extra argument shows part of it
 - **Preview before applying**: add `--dry-run`
 - **Validate after instrumenting**: `npx @revenium/revvy check`
 

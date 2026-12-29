@@ -390,7 +390,7 @@ export async function runCheck(targetDir: string, excludePatterns?: string[]): P
     instrumentationRegressions.push({
       filePath,
       reason: "parse-failed",
-      suggestion: `File no longer parses as valid ${language === "node" ? "TypeScript/JavaScript" : language}. Most common cause: an instrumentation pass injected an import or comment inside an existing destructured-import block. Inspect the file and restore from \`${filePath}.revvy-backup\` if available.`,
+      suggestion: `File no longer parses as valid ${language === "node" ? "TypeScript/JavaScript" : language}. Most common cause: an instrumentation pass injected an import or comment inside an existing destructured-import block. Inspect the file and, if you need to restore it, compare its backups first, if available (\`${filePath}.revvy-backup\`, then \`${filePath}.1.revvy-backup\` and so on): the first is the oldest saved version, and a rerun may reuse an earlier one.`,
     });
   }
 

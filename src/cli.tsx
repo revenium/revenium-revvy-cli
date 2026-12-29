@@ -5,6 +5,7 @@ import { App } from "./app.js";
 import { VERSION } from "./constants/version.js";
 import { ENV_VARS } from "./constants/api.js";
 import { validateBaseUrlForEnv } from "./utils/env-helpers.js";
+import { validateMeteringKey } from "./constants/validation.js";
 
 const cli = yargs(hideBin(process.argv))
   .scriptName("revvy")
@@ -70,6 +71,7 @@ const cli = yargs(hideBin(process.argv))
           type: "string",
           description: "Revenium Metering API key (or set REVENIUM_METERING_API_KEY env var). Not required for --dry-run.",
           default: process.env[ENV_VARS.API_KEY],
+          defaultDescription: `the ${ENV_VARS.API_KEY} environment variable`,
         })
         .option("base-url", {
           type: "string",
@@ -136,6 +138,15 @@ const cli = yargs(hideBin(process.argv))
         process.exit(1);
       }
 
+      // yargs passes a list for a repeated --api-key and false for --no-api-key, despite the declared string type.
+      const apiKey = typeof argv.apiKey === "string" ? argv.apiKey.trim() : argv.apiKey;
+      const keyError = apiKey ? validateMeteringKey(apiKey).error : undefined;
+      if (keyError) {
+        console.error(`Error: ${keyError}`);
+        console.error(`  Check --api-key or the ${ENV_VARS.API_KEY} environment variable.`);
+        process.exit(1);
+      }
+
       // Mutual exclusion + literal handling apply to both interactive and non-interactive modes.
       const rawExpression = argv.customerIdExpression as string | undefined;
       const rawLiteral = argv.customerIdLiteral as string | undefined;
@@ -162,7 +173,6 @@ const cli = yargs(hideBin(process.argv))
           : rawExpression;
 
       if (argv.nonInteractive) {
-        const apiKey = argv.apiKey as string | undefined;
         const isDryRun = argv.dryRun as boolean;
 
         // API key required unless dry-run
@@ -220,7 +230,7 @@ const cli = yargs(hideBin(process.argv))
           console.error("Non-interactive terminal detected. The interactive wizard requires a TTY.");
           console.error("");
           console.error("Run with --non-interactive instead:");
-          console.error("  revvy --non-interactive --api-key $REVENIUM_METERING_API_KEY --setup-mode both");
+          console.error("  revvy --non-interactive --api-key \"$REVENIUM_METERING_API_KEY\" --setup-mode both");
           console.error("");
           console.error("Or preview changes first:");
           console.error("  revvy --non-interactive --setup-mode instrumentation --dry-run");
@@ -229,7 +239,7 @@ const cli = yargs(hideBin(process.argv))
 
         render(
           <App
-            apiKey={argv.apiKey as string | undefined}
+            apiKey={apiKey}
             baseUrl={baseUrl}
             targetDir={argv.targetDir as string}
             debug={argv.debug as boolean}
@@ -240,10 +250,10 @@ const cli = yargs(hideBin(process.argv))
   )
   .example("$0", "Start the interactive setup wizard")
   .example(
-    "$0 --non-interactive --api-key $KEY --setup-mode both",
+    '$0 --non-interactive --api-key "$KEY" --setup-mode both',
     "Full non-interactive setup"
   )
-  .example("$0 --non-interactive --api-key $KEY --setup-mode instrumentation --dry-run", "Preview changes without writing files")
+  .example('$0 --non-interactive --api-key "$KEY" --setup-mode instrumentation --dry-run', "Preview changes without writing files")
   .example("$0 check", "Validate all AI calls are instrumented")
   .example("$0 check --ci", "CI mode with GitHub Actions annotations")
   .epilogue(

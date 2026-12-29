@@ -28,6 +28,7 @@ import {
   type GitignoreUpdate,
 } from "../../utils/gitignore.js";
 import { detectPackageManager } from "../../utils/package-manager.js";
+import { describeInstrumentError } from "../instrument/describe-instrument-error.js";
 import {
   instrumentCallSites,
   previewInstrumentation,
@@ -212,9 +213,7 @@ export async function runPipeline(args: PipelineArgs): Promise<void> {
     // been edited yet). On a real run we re-scan after instrumentCallSites and
     // emit post-instrumentation lines; that's documented at the write site.
     const manifestContent = JSON.stringify(buildCallSiteManifest(scanResult, design), null, 2);
-    const envContent = buildEnvContent(args.apiKey ?? "", args.baseUrl);
-    // Redact API key in .env preview
-    const envPreview = envContent.replace(/REVENIUM_METERING_API_KEY=.+/, "REVENIUM_METERING_API_KEY=rev_mk_***");
+    const envPreview = buildEnvContent("rev_mk_***", args.baseUrl);
 
     const preview = await previewInstrumentation(targetDir, scanResult, design);
     // Files always created: metering-design + call-sites manifest = 2.
@@ -276,7 +275,7 @@ export async function runPipeline(args: PipelineArgs): Promise<void> {
     if (pmInfo?.isMonorepo) {
       // Preview the monorepo TODO file in place of .env + config helper.
       const { buildMonorepoTodoContent } = await import("./monorepo-todo-writer.js");
-      const todoContent = buildMonorepoTodoContent(design, pmInfo, args.apiKey ?? "", args.baseUrl);
+      const todoContent = buildMonorepoTodoContent(design, pmInfo, args.baseUrl);
       const todoLines = todoContent.split("\n");
       console.log(`── Would create: revenium-monorepo-todo.md (${todoLines.length} lines) ${"─".repeat(20)}`);
       console.log(todoContent);
@@ -308,6 +307,8 @@ export async function runPipeline(args: PipelineArgs): Promise<void> {
   } else {
     const instrumentResult = await instrumentCallSites(targetDir, scanResult, design);
     log("✓", `Instrumented ${instrumentResult.filesModified} files (${instrumentResult.totalChanges} changes)`);
+    for (const error of instrumentResult.errors) log("✗", describeInstrumentError(error));
+    for (const file of instrumentResult.skipped) log("⚠", `${file.filePath}: ${file.reason}`);
 
     // Re-scan to capture POST-instrumentation line numbers, then write the
     // call-site manifest. The reference comment block revvy injects shifts
@@ -343,7 +344,6 @@ export async function runPipeline(args: PipelineArgs): Promise<void> {
         targetDir,
         design,
         pmInfo,
-        apiKey: args.apiKey as string,
         baseUrl: args.baseUrl,
       });
       log("✓", describeGeneratedFile(todoResult, "— read it before installing the SDK"));

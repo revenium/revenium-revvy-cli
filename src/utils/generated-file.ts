@@ -1,4 +1,4 @@
-import { stat, writeFile } from "fs/promises";
+import { readFile, stat, writeFile } from "fs/promises";
 import { join } from "path";
 import { safeReadFile, safeWriteFile } from "./fs-helpers.js";
 
@@ -35,17 +35,18 @@ export function backupCandidate(relativePath: string, attempt: number): string {
  * returns the backup's relative path. An earlier backup is never replaced: one
  * holding the same content is reused, otherwise the next free name is taken.
  */
-export async function backUpFile(targetDir: string, relativePath: string, content: string): Promise<string> {
+export async function backUpFile(targetDir: string, relativePath: string, content: string | Buffer): Promise<string> {
+  const bytes = typeof content === "string" ? Buffer.from(content, "utf-8") : content;
   // A backup of .env holds the metering key: it must be no more readable than
   // the file it copies, whatever the process umask would otherwise allow.
   const mode = await stat(join(targetDir, relativePath)).then((s) => s.mode & 0o777, () => 0o600);
   for (let attempt = 0; ; attempt++) {
     const candidate = backupCandidate(relativePath, attempt);
-    const existing = await safeReadFile(join(targetDir, candidate));
-    if (existing === content) return candidate;
+    const existing = await readFile(join(targetDir, candidate)).catch(() => null);
+    if (existing?.equals(bytes)) return candidate;
     if (existing !== null) continue;
     try {
-      await writeFile(join(targetDir, candidate), content, { encoding: "utf-8", flag: "wx", mode });
+      await writeFile(join(targetDir, candidate), bytes, { flag: "wx", mode });
       return candidate;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;

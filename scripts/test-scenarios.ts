@@ -9,23 +9,31 @@
  *   - design defaults (trackingGoal, outcomeTracking) are populated
  *   - rendered templates contain no leftover placeholders / EJS errors
  *
- * Skips the Ink TUI layer (keyboard navigation only). Wired into CI as
+ * Skips the interactive wizard screens (keyboard navigation only). Wired into CI as
  * `pnpm smoke`. Exits non-zero on failure.
  */
-import { readFileSync, mkdtempSync, mkdirSync, statSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, mkdtempSync, mkdirSync, statSync, writeFileSync, rmSync } from "node:fs";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { PassThrough } from "node:stream";
+import { stripVTControlCharacters } from "node:util";
+import { spawnSync } from "node:child_process";
+import { createElement } from "react";
+import { render } from "ink";
 
 import { buildMeteringDesign, buildDesignFromArgs } from "../src/phases/consultation/design-builder.js";
 import { renderTemplate } from "../src/utils/template-engine.js";
-import { validateProviderKey } from "../src/constants/validation.js";
+import { validateMeteringKey, validateProviderKey } from "../src/constants/validation.js";
 import { transformNodeGoogleGenAI } from "../src/phases/instrument/transforms/node/google-genai-transform.js";
 import { transformNodeOpenAI } from "../src/phases/instrument/transforms/node/openai-transform.js";
 import { transformNodeAnthropic } from "../src/phases/instrument/transforms/node/anthropic-transform.js";
 import { transformNodePerplexity } from "../src/phases/instrument/transforms/node/perplexity-transform.js";
 import { transformPythonOpenAI } from "../src/phases/instrument/transforms/python/openai-transform.js";
 import { transformPythonAnthropic } from "../src/phases/instrument/transforms/python/anthropic-transform.js";
+import { transformPythonGoogleGenAI } from "../src/phases/instrument/transforms/python/google-genai-transform.js";
 import { runCheck } from "../src/phases/ci-setup/check/runCheck.js";
 import { describeMeteringStatus } from "../src/phases/ci-setup/check/metering-status.js";
 import { buildEnvContent, mergeEnvContent, meteringEnvVars, writeMeteringEnv } from "../src/utils/env-helpers.js";
@@ -36,6 +44,8 @@ import {
   writeGeneratedFile,
   type GeneratedFileResult,
 } from "../src/utils/generated-file.js";
+import { instrumentCallSites } from "../src/phases/instrument/instrumenter.js";
+import { runPipeline } from "../src/phases/non-interactive/runPipeline.js";
 import { hasNothingToSetUp } from "../src/phases/scan/no-ai-calls.js";
 import { buildModifiedFilesManifest } from "../src/phases/generate/utils/modified-files-writer.js";
 import { buildNodeCommentBlock } from "../src/phases/instrument/transforms/node/base-node-transform.js";
@@ -44,6 +54,9 @@ import { buildCallSiteManifest } from "../src/phases/generate/utils/manifest-wri
 import { getEditorRules } from "../src/phases/ci-setup/templates/editorRules.js";
 import { goCallCarriesUsageMetadata } from "../src/phases/ci-setup/check/go-usage-metadata.js";
 import { bareIdentifierNotice } from "../src/utils/customer-id-notice.js";
+import { NonInteractiveRunner } from "../src/phases/non-interactive/NonInteractiveRunner.js";
+import { HealthCheck } from "../src/phases/health-check/HealthCheck.js";
+import { runPipeline, type PipelineArgs } from "../src/phases/non-interactive/runPipeline.js";
 import {
   FIRST_QUESTION_ID,
   QUESTIONS,
@@ -450,6 +463,7 @@ const CREDENTIAL_CASES: Array<[provider: string, key: string, accepted: boolean]
   ["cursor", "a".repeat(15), false],
   ["cursor", "aaaaaaaa aaaaaaaa", false],
   ["github_copilot", JSON.stringify({ token: "github_pat_x", orgName: "acme" }), true],
+  ["github_copilot", JSON.stringify({ token: "ghp_x", orgName: "acme", enterpriseName: "acme-ent" }), true],
   ["github_copilot", JSON.stringify({ token: "github_pat_x" }), false],
   ["openrouter", JSON.stringify({ provisioningKey: "sk-or-v1-x" }), true],
   ["openrouter", JSON.stringify({ provisioningKey: "sk-x" }), false],
@@ -654,6 +668,143 @@ runChecks("generated-file writes", [
   ["a uniform group uses its single verb", describeGeneratedGroup("rules", [groupResult("unchanged"), groupResult("unchanged")]) === "Unchanged rules"],
 ]);
 
+header("Source-file backups");
+
+const srcDir = mkdtempSync(join(tmpdir(), "revvy-smoke-src-"));
+const chatFile = "app/chat.py";
+const readSrc = (file: string) => readFileSync(join(srcDir, file));
+const backupsIn = (dir: string) => readdirSync(join(srcDir, dir)).filter((f) => f.endsWith(".revvy-backup")).sort();
+const instrumentPython = (filePath: string, ...providers: string[]) => {
+  const scan = makeScanResult({
+    language: "python",
+    callSites: providers.map((provider) => ({ filePath, lineNumber: 1, provider, method: "create", operationType: "chat", snippet: "" }) as CallSite),
+  });
+  return instrumentCallSites(srcDir, scan, { ...GEMINI_DESIGN, detectedLanguage: "python" });
+};
+mkdirSync(join(srcDir, "app"));
+mkdirSync(join(srcDir, "legacy"));
+
+const openaiOnly = "from openai import OpenAI\n\nclient = OpenAI()\n";
+writeFileSync(join(srcDir, chatFile), openaiOnly);
+const firstRun = await instrumentPython(chatFile, "openai");
+const noChangeRun = await instrumentPython(chatFile, "openai");
+const backupsAfterNoChange = backupsIn("app");
+const withAnthropic = `${readSrc(chatFile)}\nfrom anthropic import Anthropic\n\nclaude = Anthropic()\n`;
+writeFileSync(join(srcDir, chatFile), withAnthropic);
+const secondRun = await instrumentPython(chatFile, "openai", "anthropic");
+const secondManifest = buildModifiedFilesManifest({ instrumentResult: secondRun, language: "python", envCreated: false });
+
+const latin1Source = (accented: string) =>
+  Buffer.from(`# -*- coding: latin-1 -*-\nfrom openai import OpenAI\n\nname = 'caf${accented}'\n`, "latin1");
+const firstLatin1 = latin1Source("\xe9");
+const secondLatin1 = latin1Source("\xe8");
+writeFileSync(join(srcDir, "legacy/chat.py"), firstLatin1);
+await instrumentPython("legacy/chat.py", "openai");
+const firstLatin1Backup = readSrc("legacy/chat.py.revvy-backup");
+writeFileSync(join(srcDir, "legacy/chat.py"), secondLatin1);
+await instrumentPython("legacy/chat.py", "openai");
+
+runChecks("source-file backups", [
+  ["a first run names the backup it wrote", firstRun.changes[0]?.backupPath === "app/chat.py.revvy-backup"],
+  ["a run that changes nothing makes no backup", noChangeRun.filesModified === 0 && backupsAfterNoChange.length === 1],
+  ["a second run that edits the file keeps the first backup", secondRun.filesModified === 1 && readSrc("app/chat.py.revvy-backup").toString() === openaiOnly],
+  ["a second run saves the version it edits under the next free name", backupsIn("app").includes("chat.py.1.revvy-backup") && readSrc("app/chat.py.1.revvy-backup").toString() === withAnthropic],
+  ["the result and the modified-files manifest name the backup really written", secondRun.changes[0]?.backupPath === "app/chat.py.1.revvy-backup"
+    && secondManifest.modifiedFiles[0]!.changes.includes("Previous version saved to app/chat.py.1.revvy-backup")],
+  ["the backup of a source file that is not UTF-8 is byte-for-byte the original", firstLatin1Backup.equals(firstLatin1)],
+  ["a version that differs only in a byte that is not UTF-8 gets its own backup", backupsIn("legacy").includes("chat.py.1.revvy-backup")
+    && readSrc("legacy/chat.py.1.revvy-backup").equals(secondLatin1)],
+]);
+
+header("Edits saved while setup runs");
+
+async function savingEditOnRead<T>(
+  target: string,
+  edit: string | Buffer,
+  isTrigger: (readPath: string) => boolean,
+  run: () => Promise<T>,
+): Promise<T> {
+  const realReadFile = fsPromises.readFile;
+  let saved = false;
+  const readThenSave = async (...args: Parameters<typeof realReadFile>) => {
+    try {
+      return await realReadFile(...args);
+    } finally {
+      if (!saved && isTrigger(String(args[0]))) {
+        saved = true;
+        writeFileSync(target, edit);
+      }
+    }
+  };
+  Object.assign(fsPromises, { readFile: readThenSave });
+  syncBuiltinESMExports();
+  try {
+    const result = await run();
+    if (!saved) throw new Error(`setup never made the read that saves the edit to ${target}`);
+    return result;
+  } finally {
+    Object.assign(fsPromises, { readFile: realReadFile });
+    syncBuiltinESMExports();
+  }
+}
+
+function instrumentWhileSaving(file: string, original: string | Buffer, edit: string | Buffer, triggerFile = file) {
+  const target = join(srcDir, file);
+  const trigger = join(srcDir, triggerFile);
+  writeFileSync(target, original);
+  return savingEditOnRead(target, edit, (readPath) => readPath === trigger, () => instrumentPython(file, "openai"));
+}
+
+mkdirSync(join(srcDir, "race"));
+const LATE_EDIT = "LATE_EDIT = True\n";
+const edited = openaiOnly + LATE_EDIT;
+
+const editedEarly = await instrumentWhileSaving("race/early.py", openaiOnly, edited);
+const backupsAfterEarlyEdit = backupsIn("race");
+const editedEarlyManifest = buildModifiedFilesManifest({ instrumentResult: editedEarly, language: "python", envCreated: false });
+const editedDuringBackup = await instrumentWhileSaving("race/backup.py", openaiOnly, edited, "race/backup.py.revvy-backup");
+await instrumentWhileSaving("race/latin1.py", firstLatin1, secondLatin1);
+const savedUnchanged = await instrumentWhileSaving("race/same.py", openaiOnly, openaiOnly);
+
+const pipelineDir = mkdtempSync(join(tmpdir(), "revvy-smoke-race-"));
+const pipelineSource = join(pipelineDir, "chat.py");
+const pipelineOriginal = `${openaiOnly}client.chat.completions.create(model="m", messages=[])\n`;
+const pipelineEdit = pipelineOriginal + LATE_EDIT;
+writeFileSync(join(pipelineDir, "requirements.txt"), "openai\n");
+writeFileSync(pipelineSource, pipelineOriginal);
+const scanIsOver = () => existsSync(join(pipelineDir, "revenium_config.py"));
+const pipelineOutput = await savingEditOnRead(
+  pipelineSource,
+  pipelineEdit,
+  (readPath) => readPath === pipelineSource && scanIsOver(),
+  () => printedByPipeline({
+    apiKey: "rev_mk_smoke",
+    baseUrl: "http://127.0.0.1:9",
+    targetDir: pipelineDir,
+    setupMode: "instrumentation",
+    customerIdExpression: "org_id",
+    skipCi: true,
+  }),
+);
+const pipelineSourceAfter = readFileSync(pipelineSource, "utf-8");
+rmSync(pipelineDir, { recursive: true, force: true });
+
+runChecks("edits saved while setup runs", [
+  ["an edit saved after setup first reads the file is kept", readSrc("race/early.py").toString() === edited],
+  ["the skipped file is reported with the reason and not counted", editedEarly.skipped?.length === 1
+    && editedEarly.skipped[0]!.filePath === "race/early.py"
+    && editedEarly.skipped[0]!.reason.includes("changed while setup was running")
+    && editedEarly.filesModified === 0 && editedEarly.changes.length === 0 && editedEarly.errors.length === 0],
+  ["a file skipped before its backup leaves no backup", backupsAfterEarlyEdit.length === 0],
+  ["an edit saved while the backup is being made is kept", readSrc("race/backup.py").toString() === edited
+    && editedDuringBackup.skipped?.length === 1 && editedDuringBackup.filesModified === 0],
+  ["an edit that differs only in a byte that is not UTF-8 is kept", readSrc("race/latin1.py").equals(secondLatin1)],
+  ["the modified-files manifest does not list a skipped file", editedEarlyManifest.modifiedFiles.length === 0],
+  ["saving the same content again does not stop setup", savedUnchanged.filesModified === 1],
+  ["a run without the wizard keeps the edit and names the skipped file and the reason once", pipelineSourceAfter === pipelineEdit
+    && pipelineOutput.split("\n").filter((line) => line.startsWith("⚠ chat.py: ") && line.includes("changed while setup was running")).length === 1],
+]);
+
 header("Modified-files manifest");
 
 const envRewrite = buildModifiedFilesManifest({
@@ -665,6 +816,72 @@ const envRewrite = buildModifiedFilesManifest({
 runChecks("modified-files manifest", [
   ["an in-place .env rewrite is recorded with its changes and backup", JSON.stringify(envRewrite.modifiedFiles) === JSON.stringify([{ file: ".env", changes: ["Updated REVENIUM_METERING_API_KEY", "Removed REVENIUM_METERING_BASE_URL", "Previous version saved to .env.revvy-backup"] }])],
 ]);
+
+header("Setup without the wizard");
+
+type SetupArgs = PipelineArgs & { apiKey: string };
+const PY_OPENAI_SOURCE = "from openai import OpenAI\n\nclient = OpenAI()\nclient.chat.completions.create(model='m', messages=[])\n";
+const LONGEST_FILE_NAME = 255;
+const UNBACKABLE_FILES = ["a", "b"].map((letter) => `${letter.repeat(LONGEST_FILE_NAME - ".py".length)}.py`);
+
+async function printedByPipeline(args: SetupArgs): Promise<string> {
+  const printed: string[] = [];
+  const consoleLog = console.log;
+  console.log = (...parts: unknown[]) => { printed.push(parts.join(" ")); };
+  try {
+    await runPipeline(args);
+  } finally {
+    console.log = consoleLog;
+  }
+  return printed.join("\n");
+}
+
+async function printedByRunner(args: SetupArgs): Promise<string> {
+  const stdout = Object.assign(new PassThrough(), { columns: 2000 });
+  let printed = "";
+  stdout.on("data", (chunk) => { printed += chunk; });
+  const app = render(createElement(NonInteractiveRunner, { args }), {
+    stdout: stdout as unknown as NodeJS.WriteStream,
+    debug: true,
+    patchConsole: false,
+  });
+  await app.waitUntilExit();
+  return printed;
+}
+
+async function setUpPythonProject(print: (args: SetupArgs) => Promise<string>, files: string[]) {
+  const targetDir = mkdtempSync(join(tmpdir(), "revvy-smoke-setup-"));
+  try {
+    writeFileSync(join(targetDir, "requirements.txt"), "openai\n");
+    for (const file of files) writeFileSync(join(targetDir, file), PY_OPENAI_SOURCE);
+    const output = stripVTControlCharacters(await print({
+      apiKey: "rev_mk_smoke",
+      baseUrl: "http://127.0.0.1:9",
+      targetDir,
+      setupMode: "instrumentation",
+      customerIdExpression: "org_id",
+      skipCi: true,
+    }));
+    return { output, sources: files.map((file) => readFileSync(join(targetDir, file), "utf-8")) };
+  } finally {
+    rmSync(targetDir, { recursive: true, force: true });
+  }
+}
+
+for (const [path, print] of [["plain-text run", printedByPipeline], ["terminal run", printedByRunner]] as const) {
+  const mixed = await setUpPythonProject(print, [...UNBACKABLE_FILES, "chat.py"]);
+  const clean = await setUpPythonProject(print, ["chat.py"]);
+  const allFailed = await setUpPythonProject(print, UNBACKABLE_FILES);
+  runChecks("setup without the wizard", [
+    [`${path}: names each file it could not change and why`, UNBACKABLE_FILES.every((file) => mixed.output.includes(`✗ Could not change ${file}: ENAMETOOLONG`))],
+    [`${path}: leaves those files as they were`, mixed.sources.slice(0, 2).every((source) => source === PY_OPENAI_SOURCE)],
+    [`${path}: still changes the other file`, mixed.sources[2] !== PY_OPENAI_SOURCE && mixed.output.includes("Instrumented 1 files")],
+    [`${path}: reports no failure when every file was changed`, clean.sources[0] !== PY_OPENAI_SOURCE
+      && clean.output.includes("Instrumented 1 files") && !clean.output.includes("Could not change")],
+    [`${path}: names every file when none could be changed`, allFailed.output.includes("Instrumented 0 files")
+      && UNBACKABLE_FILES.every((file) => allFailed.output.includes(`✗ Could not change ${file}: ENAMETOOLONG`))],
+  ]);
+}
 
 header("Nothing to set up");
 
@@ -944,6 +1161,10 @@ const NODE_HELPER = `import { Initialize, GetClient } from "@revenium/middleware
 const PY_REQS = "openai\nrevenium-python-sdk[openai]\n";
 const PY_HELPER = `import revenium_middleware.openai  # noqa: F401  — auto-patches OpenAI SDK on import\n`;
 const PY_RAW_CALL = `import openai\n\nclient = openai.OpenAI()\n\n\ndef run():\n    return client.chat.completions.create(model="m", messages=[])\n`;
+const PY_GENERATED_HELPER = renderConfigHelper({ ...GEMINI_DESIGN, detectedLanguage: "python", detectedProviders: ["OpenAI", "Anthropic"] });
+const PY_ANTHROPIC_CALL = `import anthropic\n\nclient = anthropic.Anthropic()\n\n\ndef run():\n    return client.messages.create(model="m", messages=[])\n`;
+const PY_VERTEX_CALL = `import vertexai\nfrom vertexai.generative_models import GenerativeModel\n\nmodel = GenerativeModel("m")\n\n\ndef run():\n    return model.generate_content("x")\n`;
+const PY_GENAI_CHAT = `from google import genai\n\nchat = genai.Client().chats.create(model="m")\n\n\ndef run(classifier):\n    classifier.predict([1])\n    return chat.send_message("x")\n`;
 
 const CHECK_CASES: Array<[name: string, files: Record<string, string>, expect: (r: Awaited<ReturnType<typeof runCheck>>) => boolean]> = [
   [
@@ -1033,6 +1254,55 @@ const CHECK_CASES: Array<[name: string, files: Record<string, string>, expect: (
     "Python: a middleware import that is commented out does not count",
     { "requirements.txt": PY_REQS, "app/worker.py": `# import revenium_middleware.openai\n${PY_RAW_CALL}` },
     (r) => !r.passed && r.unwrapped[0]?.reason === "no-middleware",
+  ],
+  [
+    "Python: a trailing comment on the SDK import does not hide the file's calls",
+    {
+      "requirements.txt": "openai\n",
+      "app/a.py": `from openai import OpenAI  # noqa: E402\n\nclient = OpenAI()\n\n\ndef run():\n    return client.chat.completions.create(model="m", messages=[])\n`,
+    },
+    (r) => !r.passed && r.unwrapped.length === 1 && r.providersWithoutMiddleware.some((p) => p.packageName === "openai"),
+  ],
+  [
+    "Python: a trailing comment after an aliased SDK import does not hide the file's calls",
+    {
+      "requirements.txt": "google-genai\n",
+      "app/a.py": `from google import genai as g  # noqa: E402\n\nclient = g.Client()\n\n\ndef run():\n    return client.models.generate_content(model="m", contents="x")\n`,
+    },
+    (r) => !r.passed && r.unwrapped.length === 1 && r.providersWithoutMiddleware.some((p) => p.packageName === "google-genai"),
+  ],
+  [
+    "Python: the usage examples in the generated revenium_config.py are not counted as calls",
+    {
+      "requirements.txt": "openai\nanthropic\nrevenium-python-sdk[openai,anthropic]\n",
+      "revenium_config.py": PY_GENERATED_HELPER,
+      "app/a.py": transformPythonAnthropic(PY_ANTHROPIC_CALL, pyCtx).content,
+    },
+    (r) => r.passed && r.totalCallSites === 1,
+  ],
+  [
+    "Python: an instrumented Vertex AI call is counted once",
+    {
+      "requirements.txt": "google-cloud-aiplatform\nrevenium-python-sdk[google-genai]\n",
+      "app/a.py": transformPythonGoogleGenAI(PY_VERTEX_CALL, pyCtx).content,
+    },
+    (r) => r.passed && r.totalCallSites === 1,
+  ],
+  [
+    "Python: an instrumented Google GenAI file is not scanned for Vertex AI calls",
+    {
+      "requirements.txt": "google-genai\nrevenium-python-sdk[google-genai]\n",
+      "app/a.py": transformPythonGoogleGenAI(PY_GENAI_CHAT, pyCtx).content,
+    },
+    (r) => r.passed && r.totalCallSites === 1,
+  ],
+  [
+    "Python: a hand-typed middleware import with a trailing comment still marks the file's calls",
+    {
+      "requirements.txt": PY_REQS,
+      "app/a.py": `import revenium_middleware.openai  # noqa: F401\nfrom clients import client\n\n\ndef run():\n    return client.chat.completions.create(model="m", messages=[])\n`,
+    },
+    (r) => r.passed && r.totalCallSites === 1,
   ],
 ];
 
@@ -1279,6 +1549,156 @@ check("notice", "Node still suggests a qualified request expression", nodeNotice
 check("notice", "Go treats a bare identifier as a local, without JavaScript suggestions", goNotice.includes("Go variable") && !goNotice.includes("req.user"));
 check("notice", "Python gets no JavaScript suggestion", pythonNotice.includes("Python variable") && !pythonNotice.includes("req.user"));
 check("notice", "a qualified expression gets no notice", bareIdentifierNotice("req.user.orgId", "node") === null);
+
+header("A malformed Revenium key");
+
+const KEY_PREFIX = ["rev", "mk", ""].join("_");
+const KEY_WORDS = ["quietharbor", "paleorchard"] as const;
+const BROKEN_KEY = `${KEY_PREFIX}${KEY_WORDS[0]}\n${KEY_WORDS[1]}`;
+const PLAIN_KEY = `${KEY_PREFIX}${KEY_WORDS[0]}`;
+const UNREACHABLE_URL = "http://127.0.0.1:9";
+const REFUSAL = "holds a line break";
+
+const showsNoKeyWord = (output: string) => KEY_WORDS.every((word) => !output.includes(word));
+
+function runCli(args: string[], envKey?: string) {
+  const env: Record<string, string> = { PATH: process.env.PATH ?? "" };
+  if (envKey !== undefined) env.REVENIUM_METERING_API_KEY = envKey;
+  const run = spawnSync(process.execPath, [join(ROOT, "bin/revvy.js"), ...args], { env, encoding: "utf-8", timeout: 60000 });
+  return { status: run.status, output: stripVTControlCharacters(`${run.stdout}${run.stderr}`) };
+}
+
+const AI_CALL_SOURCE = "import OpenAI from 'openai';\nconst client = new OpenAI();\nexport const ask = () => client.chat.completions.create({ model: 'm', messages: [] });\n";
+
+function makeNodeProject(layout: "single" | "monorepo") {
+  const dir = mkdtempSync(join(tmpdir(), "revvy-smoke-key-"));
+  const manifest = { name: "fixture", dependencies: { openai: "^4.0.0" }, ...(layout === "monorepo" ? { workspaces: ["packages/*"] } : {}) };
+  writeFileSync(join(dir, "package.json"), JSON.stringify(manifest));
+  const sourceDir = join(dir, "packages", "app");
+  mkdirSync(sourceDir, { recursive: true });
+  writeFileSync(join(sourceDir, "chat.ts"), AI_CALL_SOURCE);
+  return dir;
+}
+
+function snapshotProject(dir: string): string {
+  return JSON.stringify(
+    (readdirSync(dir, { recursive: true }) as string[]).sort().map((path) => {
+      const full = join(dir, path);
+      return [path, statSync(full).isFile() ? readFileSync(full, "utf-8") : null];
+    }),
+  );
+}
+
+function setUpArgs(dir: string, extra: string[]) {
+  return [
+    "--non-interactive", "--setup-mode", "instrumentation", "--customer-id-expression", "req.user.orgId",
+    "--skip-ci", "--base-url", UNREACHABLE_URL, "--target-dir", dir, ...extra,
+  ];
+}
+
+const BROKEN_KEY_RUNS = [
+  { name: "single project, real run, key in the environment", layout: "single", dryRun: false, keyInEnv: true },
+  { name: "single project, dry run, key in the environment", layout: "single", dryRun: true, keyInEnv: true },
+  { name: "monorepo, real run, --api-key", layout: "monorepo", dryRun: false, keyInEnv: false },
+  { name: "monorepo, dry run, --api-key", layout: "monorepo", dryRun: true, keyInEnv: false },
+] as const;
+
+for (const { name, layout, dryRun, keyInEnv } of BROKEN_KEY_RUNS) {
+  const dir = makeNodeProject(layout);
+  const before = snapshotProject(dir);
+  const extra = [...(dryRun ? ["--dry-run"] : []), ...(keyInEnv ? [] : ["--api-key", BROKEN_KEY])];
+  const run = runCli(setUpArgs(dir, extra), keyInEnv ? BROKEN_KEY : undefined);
+  runChecks("malformed key", [
+    [`${name}: a key with a line break stops the run and shows none of it`, run.status === 1 && run.output.includes(REFUSAL) && showsNoKeyWord(run.output)],
+    ...(dryRun ? [] : [[`${name}: a key with a line break leaves the project as it was`, snapshotProject(dir) === before] as [string, boolean]]),
+  ]);
+  rmSync(dir, { recursive: true, force: true });
+}
+
+for (const args of [["--help"], ["--setup-mode", "wrong"], ["--dry-rnu"]]) {
+  const withKey = runCli(args, PLAIN_KEY);
+  const withoutKey = runCli(args);
+  runChecks("malformed key", [
+    [`${args.join(" ")}: the key in the environment is not printed`, withKey.output.includes("--api-key")
+      && showsNoKeyWord(withKey.output) && withKey.output === withoutKey.output],
+  ]);
+}
+
+const trailingBreakDir = makeNodeProject("single");
+const trailingBreak = runCli(setUpArgs(trailingBreakDir, ["--dry-run"]), `${PLAIN_KEY}\n`);
+rmSync(trailingBreakDir, { recursive: true, force: true });
+runChecks("malformed key", [
+  ["a line break at the end of the key does not stop the run", trailingBreak.status === 0
+    && trailingBreak.output.includes(`${KEY_PREFIX}***`) && showsNoKeyWord(trailingBreak.output)],
+]);
+
+const repeatedKeyDir = makeNodeProject("single");
+const beforeRepeatedKey = snapshotProject(repeatedKeyDir);
+const repeatedKey = runCli(setUpArgs(repeatedKeyDir, ["--api-key", PLAIN_KEY, "--api-key", PLAIN_KEY]));
+runChecks("malformed key", [
+  ["a repeated --api-key stops a real run and leaves the project as it was", repeatedKey.status === 1
+    && snapshotProject(repeatedKeyDir) === beforeRepeatedKey && showsNoKeyWord(repeatedKey.output)],
+]);
+rmSync(repeatedKeyDir, { recursive: true, force: true });
+
+const noKeyDir = makeNodeProject("single");
+const noKey = runCli(setUpArgs(noKeyDir, ["--no-api-key", "--dry-run"]));
+rmSync(noKeyDir, { recursive: true, force: true });
+runChecks("malformed key", [
+  ["--no-api-key with --dry-run previews without a key", noKey.status === 0 && noKey.output.includes("Dry run:")],
+]);
+
+const REFUSED_CHARACTERS = [
+  ["a line feed", "\n"],
+  ["a carriage return", "\r"],
+  ["a NUL", "\0"],
+  ["an inner space", " "],
+  ["a curly quote", "\u201d"],
+  ["a zero-width space", "\u200b"],
+] as const;
+runChecks("malformed key", [
+  ["the key rule accepts a plain key", validateMeteringKey(PLAIN_KEY).valid],
+  ...REFUSED_CHARACTERS.map(([name, character]): [string, boolean] => {
+    const result = validateMeteringKey(`${PLAIN_KEY}${character}${KEY_WORDS[1]}`);
+    return [`the key rule refuses ${name}`, !result.valid && result.error !== undefined && showsNoKeyWord(result.error)];
+  }),
+]);
+
+const nextRender = () => new Promise((resolveWait) => setTimeout(resolveWait, 100));
+
+async function typeAtKeyPrompt(pastes: string[]) {
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} });
+  const stdout = Object.assign(new PassThrough(), { columns: 2000 });
+  let printed = "";
+  stdout.on("data", (chunk) => { printed += chunk; });
+  const accepted: string[] = [];
+  const app = render(createElement(HealthCheck, { targetDir: ROOT, onSetApiKey: (key: string) => accepted.push(key), onComplete: () => {} }), {
+    stdin: stdin as unknown as NodeJS.ReadStream,
+    stdout: stdout as unknown as NodeJS.WriteStream,
+    debug: true,
+    patchConsole: false,
+  });
+  await nextRender();
+  for (const paste of pastes) {
+    stdin.write(paste);
+    await nextRender();
+    stdin.write("\r");
+    await nextRender();
+  }
+  app.unmount();
+  return { accepted, printed: stripVTControlCharacters(printed) };
+}
+
+for (const [breakName, lineBreak] of [["a line feed", "\n"], ["a carriage return", "\r"]] as const) {
+  const pasted = `${KEY_PREFIX}${KEY_WORDS[0]}${lineBreak}${KEY_WORDS[1]}`;
+  const refused = await typeAtKeyPrompt([pasted]);
+  const retried = await typeAtKeyPrompt([pasted, PLAIN_KEY]);
+  runChecks("malformed key", [
+    [`the wizard prompt refuses a pasted key with ${breakName}`, refused.accepted.length === 0
+      && refused.printed.includes(REFUSAL) && showsNoKeyWord(refused.printed)],
+    [`the wizard prompt accepts a plain key after refusing one with ${breakName}`, retried.accepted.at(-1) === PLAIN_KEY],
+  ]);
+}
 
 header("SUMMARY");
 console.log(`Passed: ${pass}`);

@@ -81,7 +81,7 @@ export function buildModifiedFilesManifest(args: ModifiedFilesManifestArgs): Mod
   return {
     version: "1.0",
     modifiedFiles: [
-      ...instrumentResult.changes.map((c) => ({ file: c.filePath, changes: c.changes })),
+      ...instrumentResult.changes.map((c) => ({ file: c.filePath, changes: [...c.changes, `Previous version saved to ${c.backupPath}`] })),
       ...gitignoreChanges(gitignoreUpdate),
       ...envChanges(envWrite),
     ],

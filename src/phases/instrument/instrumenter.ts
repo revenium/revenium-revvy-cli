@@ -5,13 +5,14 @@
  * screen displays.
  */
 
-import { readFile, writeFile, copyFile } from "fs/promises";
+import { readFile, writeFile } from "fs/promises";
 import { join } from "path";
 import type { ScanResult, CallSite } from "../../types/scan-result.js";
 import type { MeteringDesign } from "../../types/metering-design.js";
 import type { PackageManagerInfo } from "../../utils/package-manager.js";
 import { installCommand as buildInstallVerb } from "../../utils/package-manager.js";
 import { GO_PATTERNS } from "../scan/patterns/go-patterns.js";
+import { backUpFile } from "../../utils/generated-file.js";
 import type { TransformContext } from "./transforms/index.js";
 import { isPythonPerplexityFile, isNodePerplexityFile } from "./transforms/index.js";
 import { getTransform } from "./constants/transform-registry.js";
@@ -27,7 +28,12 @@ export interface InstrumentationResult {
   totalChanges: number;
   changes: InstrumentationChange[];
   errors: Array<{ filePath: string; error: string }>;
+  /** Files left untouched on purpose; unlike `errors`, nothing failed. */
+  skipped: Array<{ filePath: string; reason: string }>;
 }
+
+const CHANGED_DURING_SETUP =
+  "left alone because it changed while setup was running. Your version is kept and setup made no changes to it. Run setup again if this file still needs setting up.";
 
 /** Preview of what instrumentation WOULD do, without writing files. */
 export interface PreviewFile {
@@ -201,6 +207,7 @@ export async function instrumentCallSites(
     totalChanges: 0,
     changes: [],
     errors: [],
+    skipped: [],
   };
 
   const filtered = filterByCentralized(scanResult.callSites, design);
@@ -217,8 +224,9 @@ export async function instrumentCallSites(
     const absolutePath = join(targetDir, relativeFilePath);
 
     try {
-      const originalContent = await readFile(absolutePath, "utf-8");
-      const backupPath = absolutePath + ".revvy-backup";
+      const originalBytes = await readFile(absolutePath);
+      const originalContent = originalBytes.toString("utf-8");
+      const isUnchanged = async () => (await readFile(absolutePath)).equals(originalBytes);
 
       let content = originalContent;
       const allChanges: string[] = [];
@@ -250,7 +258,11 @@ export async function instrumentCallSites(
       }
 
       if (content !== originalContent) {
-        await copyFile(absolutePath, backupPath);
+        const backupPath = (await isUnchanged()) ? await backUpFile(targetDir, relativeFilePath, originalBytes) : null;
+        if (backupPath === null || !(await isUnchanged())) {
+          result.skipped.push({ filePath: relativeFilePath, reason: CHANGED_DURING_SETUP });
+          continue;
+        }
         await writeFile(absolutePath, content, "utf-8");
         result.filesModified++;
         result.totalChanges += allChanges.length;

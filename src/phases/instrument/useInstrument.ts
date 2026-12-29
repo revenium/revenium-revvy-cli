@@ -113,6 +113,7 @@ export function useInstrument({
           totalChanges: 0,
           changes: [],
           errors: [],
+          skipped: [],
         };
         onComplete(emptyResult, state.installCommand);
         return;
@@ -180,7 +181,7 @@ export function useInstrument({
         setState((prev) => ({ ...prev, envSummary }));
 
         setState((prev) => ({ ...prev, step: "done" }));
-        onComplete(instrumentResult, state.installCommand);
+        if (instrumentResult.skipped.length === 0) onComplete(instrumentResult, state.installCommand);
       } catch (error) {
         setState((prev) => ({
           ...prev,

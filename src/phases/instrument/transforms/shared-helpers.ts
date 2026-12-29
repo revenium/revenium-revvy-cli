@@ -73,9 +73,9 @@ export function pickAgentForFile(
 export function pickJobNamePlaceholder(agents: MeteringDesign["agents"]): string {
   if (agents.length === 0) return '"${workflow}: ${entity_id}"';
   const name = agents[0]!.name.toLowerCase();
-  if (/support/.test(name)) return '"Support: ${ticket.subject}"';
+  if (/support/.test(name)) return '"Support: ticket ${ticket.id}"';
   if (/(tool|gen|create)/.test(name)) return '"Tool generation: ${tool_name}"';
-  if (/(research|search)/.test(name)) return '"Research: ${query}"';
+  if (/(research|search)/.test(name)) return '"Research: ${topic}"';
   if (/review/.test(name)) return '"Review: ${item}"';
   return '"${workflow}: ${entity_id}"';
 }

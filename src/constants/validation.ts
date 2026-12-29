@@ -64,13 +64,13 @@ export const KEY_VALIDATION_RULES: Record<string, KeyValidationRule> = {
   },
   cursor: {
     pattern: /^\S{16,}$/,
-    formatHint: "Cursor team API keys are an opaque token of at least 16 characters, with no spaces.",
+    formatHint: "Grok Build Admin API keys are an opaque token of at least 16 characters, with no spaces.",
     requiresAdmin: false,
   },
   github_copilot: {
     requiredJsonKeys: ["token", "orgName"],
     formatHint:
-      'GitHub Copilot credentials must be JSON: {"token":"github_pat_...","orgName":"your-github-org"}',
+      'GitHub Copilot credentials must be JSON: {"token":"github_pat_...","orgName":"your-github-org"}, with an optional "enterpriseName", which needs a classic token (ghp_...)',
     requiresAdmin: false,
   },
   vertex: {
@@ -105,6 +105,17 @@ export interface KeyValidationResult {
   valid: boolean;
   warning?: string;
   error?: string;
+}
+
+const CHARACTER_NO_METERING_KEY_HOLDS = /[^\x21-\x7e]/;
+
+export function validateMeteringKey(key: string): KeyValidationResult {
+  if (!CHARACTER_NO_METERING_KEY_HOLDS.test(key)) return { valid: true };
+  return {
+    valid: false,
+    error:
+      "The Revenium API key holds a line break, a space or another character that no Revenium key has. Copy the key again and enter it as one line.",
+  };
 }
 
 /**

@@ -20,7 +20,6 @@ interface MonorepoTodoArgs {
   targetDir: string;
   design: MeteringDesign;
   pmInfo: PackageManagerInfo;
-  apiKey: string;
   baseUrl?: string;
 }
 
@@ -31,14 +30,13 @@ export function getMonorepoTodoFilename(): string {
 }
 
 export async function writeMonorepoTodo(args: MonorepoTodoArgs): Promise<GeneratedFileResult> {
-  const { targetDir, design, pmInfo, apiKey, baseUrl } = args;
-  return writeGeneratedFile(targetDir, TODO_FILENAME, buildMonorepoTodoContent(design, pmInfo, apiKey, baseUrl));
+  const { targetDir, design, pmInfo, baseUrl } = args;
+  return writeGeneratedFile(targetDir, TODO_FILENAME, buildMonorepoTodoContent(design, pmInfo, baseUrl));
 }
 
 export function buildMonorepoTodoContent(
   design: MeteringDesign,
   pmInfo: PackageManagerInfo,
-  apiKey: string,
   baseUrl?: string,
 ): string {
   const language = design.detectedLanguage;
@@ -52,13 +50,7 @@ export function buildMonorepoTodoContent(
   const helperFilename = configHelperFileName(language).split("/").pop()!;
   const helperContent = renderConfigHelper(design);
 
-  // Redact the API key in the env block — the real .env should be written
-  // by the agent, but the example shouldn't paste a live key into a markdown
-  // file that may end up in source control.
-  const envSample = buildEnvContent(apiKey, baseUrl).replace(
-    /REVENIUM_METERING_API_KEY=.+/,
-    "REVENIUM_METERING_API_KEY=<your-metering-key>",
-  );
+  const envSample = buildEnvContent("<your-metering-key>", baseUrl);
 
   const installCmd = getInstallCommand(design, pmInfo);
 

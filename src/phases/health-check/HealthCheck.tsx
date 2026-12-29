@@ -8,6 +8,7 @@ import { useHealthCheck } from "./useHealthCheck.js";
 import type { HealthCheckResult } from "../../types/revvy-state.js";
 import { ENV_VARS, REVENIUM_DASHBOARD_URL, DASHBOARD_PATHS } from "../../constants/api.js";
 import { hasReveniumInDeps } from "../../utils/hasReveniumInDeps.js";
+import { validateMeteringKey } from "../../constants/validation.js";
 
 interface HealthCheckProps {
   apiKey?: string;
@@ -28,6 +29,7 @@ export function HealthCheck({
   const [inputKey, setInputKey] = useState("");
   const [failedKey, setFailedKey] = useState<string | undefined>(undefined);
   const [isNewUser, setIsNewUser] = useState(false);
+  const [keyError, setKeyError] = useState<string | undefined>(undefined);
   const state = useHealthCheck({ apiKey, baseUrl, onComplete });
 
   useEffect(() => {
@@ -120,6 +122,14 @@ export function HealthCheck({
             </Box>
           </Box>
         )}
+        {keyError && (
+          <Box gap={1}>
+            <Text color={colors.error} bold>
+              ✗
+            </Text>
+            <Text color={colors.error}>{keyError}</Text>
+          </Box>
+        )}
         <Text bold color={colors.warning}>
           {failedKey ? "Enter a different API key:" : "No API key found."}
         </Text>
@@ -128,7 +138,7 @@ export function HealthCheck({
           environment variable or enter it below.
         </Text>
         <Text dimColor>
-          Get your API key at <Text color={colors.primary}>{REVENIUM_DASHBOARD_URL}{DASHBOARD_PATHS.SDK_SETUP}</Text>
+          Get your API key at <Text color={colors.primary}>{REVENIUM_DASHBOARD_URL}{DASHBOARD_PATHS.API_KEYS}</Text>
         </Text>
         <Box gap={1}>
           <Text color={colors.primary}>›</Text>
@@ -136,10 +146,16 @@ export function HealthCheck({
             value={inputKey}
             onChange={setInputKey}
             onSubmit={(val) => {
-              if (val.trim()) {
-                setFailedKey(undefined);
-                onSetApiKey(val.trim());
+              const key = val.trim();
+              if (!key) return;
+              const { error } = validateMeteringKey(key);
+              setKeyError(error);
+              if (error) {
+                setInputKey("");
+                return;
               }
+              setFailedKey(undefined);
+              onSetApiKey(key);
             }}
             placeholder="rev_mk_..."
             mask="*"
@@ -191,7 +207,7 @@ export function HealthCheck({
                 Your API key is invalid or expired. You need a <Text bold>Metering API Key</Text> (starts with <Text color={colors.primary}>rev_mk_</Text>).
               </Text>
               <Text dimColor>
-                Get it at <Text color={colors.primary}>{REVENIUM_DASHBOARD_URL}{DASHBOARD_PATHS.SDK_SETUP}</Text>
+                Get it at <Text color={colors.primary}>{REVENIUM_DASHBOARD_URL}{DASHBOARD_PATHS.API_KEYS}</Text>
               </Text>
               <Text dimColor>
                 Press{" "}

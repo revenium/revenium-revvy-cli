@@ -4,6 +4,9 @@
  * files that actually import that provider.
  */
 
+// Also removes the spaces before `#`: the import patterns need an alias to end
+// the line. The lookbehind keeps long runs of spaces linear.
+const PYTHON_COMMENT_RE = /(?<![ \t])[ \t]*#.*$/gm;
 const PYTHON_IMPORT_BARE_RE = /^\s*import\s+([A-Za-z0-9_.,\s]+?)(?:\s+as\s+\w+)?$/gm;
 const PYTHON_IMPORT_FROM_RE =
   /^\s*from\s+([A-Za-z0-9_.]+)\s+import\s+([A-Za-z0-9_.,\s*()]+?)(?:\s+as\s+\w+)?$/gm;
@@ -21,7 +24,8 @@ const GO_IMPORT_RE = /"([^"]+)"/g;
  *   `import google.generativeai`   => imports {google.generativeai, google}
  *   `from openai import OpenAI`    => imports {openai}
  */
-export function extractPythonImports(content: string): Set<string> {
+export function extractPythonImports(source: string): Set<string> {
+  const content = source.replace(PYTHON_COMMENT_RE, "");
   const imports = new Set<string>();
 
   // `import X` / `import X.Y` / `import X, Y`
